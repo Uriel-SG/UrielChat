@@ -1,0 +1,88 @@
+URIELCHAT — COME FUNZIONA (in breve)
+====================================
+
+CHE COS'E'
+Chat cifrata end-to-end fra due dispositivi, senza alcun server che
+conservi o legga i messaggi. E' una web app installabile (PWA) su
+telefono e PC. Si connette per la prima volta mostrando un codice QR
+(o incollandone il testo) e, dopo aver salvato il contatto, si puo'
+richiamare senza rifare il QR.
+
+
+COME E' STATA COSTRUITA
+- Statico puro: HTML + CSS + JavaScript nativo (moduli ES).
+  Nessun framework, nessun passaggio di build, nessuna dipendenza
+  scaricata a runtime: i file nella cartella "public/" sono esattamente
+  cio' che viene servito (le due librerie usate sono incluse nel
+  progetto, non prese da CDN).
+- Crittografia: solo WebCrypto del browser (nessun codice crittografico
+  scritto a mano): ECDSA P-256 per le firme, ECDH P-256 per lo scambio
+  di chiavi, HKDF, HMAC, AES-256-GCM.
+- Le chiavi PRIVATE nascono sul dispositivo e non sono estraibili: sono
+  conservate in IndexedDB e non lasciano mai il telefono/PC.
+- Il codice QR e' generato con una piccola libreria inclusa nel progetto
+  (vendor/qrcode.js); la lettura usa il lettore nativo del browser o
+  jsQR incluso (cosi' funziona anche su iPhone/Firefox).
+- Service worker per l'uso offline e manifest per l'installazione.
+
+
+COME COMUNICANO I DISPOSITIVI (primo collegamento)
+1) Uno dei due ("Ospita") prepara l'offerta di connessione e la mostra
+   come QR o come testo; l'altro ("Unisciti") la legge e risponde.
+   Questo scambio serve solo a "trovarsi": può avvenire di persona o
+   mandando il testo con qualsiasi altro canale.
+2) Subito dopo si apre un canale diretto fra i due dispositivi (WebRTC
+   DataChannel): da qui in poi i messaggi NON passano da nessun server.
+3) Ogni messaggio è cifrato con chiavi di sessione derivate dallo
+   scambio ECDH; la catena delle chiavi avanza a ogni messaggio
+   (forward secrecy). L'identità è garantita da firme ECDSA, e due
+   dispositivi onesti vedono lo stesso "numero di sicurezza" da
+   confrontare di persona: se qualcuno si mette in mezzo, non coincide.
+4) Le due chiavi pubbliche (firma + scambio) generano una "impronta"
+   (fingerprint): è la carta d'identità del dispositivo, e non cambia
+   finché non si rigenera l'identità.
+
+
+COME SI RICHIAMANO I CONTATTI SALVATI (senza QR)
+- Salvando un contatto si memorizzano alias, impronta e chiave pubblica
+  di scambio. L'impronta diventa l'INDIRIZZO della conversazione:
+  incrociando le due impronte si ottiene, in modo identico sui due
+  dispositivi, un identificatore di "stanza" (SHA-256).
+- Per ritrovarsi serve un canale di segnale, cioè un "postino" che
+  trasporta solo l'avvio della connessione. Ce ne sono due:
+    * BUS PUBBLICO (predefinito): broker MQTT pubblici via WebSocket,
+      nessuna installazione e nessun account. Si prova su più broker.
+    * RELAY PROPRIO (opzionale): un piccolo Cloudflare Worker che
+      l'utente può installare e indicare nelle Impostazioni.
+- Il postino non è fidato e non deve esserlo: trasporta solo BUSTE
+  CIFRATE (ECIES: chiave effimera + AES-GCM, con orario e codice
+  anti-ripetizione). Non vede il contenuto, e l'identità è comunque
+  verificata dalla crittografia dell'app.
+- Se un contatto salvato preme "Collegati", l'altro dispositivo riceve
+  uno SQUILLO firmato: compare un avviso "ti sta chiamando" con
+  Rispondi/Ignora, più una notifica di sistema se l'app è in secondo
+  piano. Chi non ha la nostra chiave non può farci squillare a vuoto.
+
+
+LIMITI (onesti)
+- Di regola NON ci sono notifiche ad app CHIUSA: senza server non esiste il push.
+  Esiste però un'opzione FACOLTATIVA (spenta di default) che attiva un mini
+  server push incluso nel progetto: manda un avviso generico, non ha contenuti e
+  vede solo "qualcuno autorizzato vuole svegliare questo dispositivo". Guida:
+  worker/README-push.md.
+  Lo squillo arriva con l'app aperta (anche in secondo piano).
+- Il postino (broker o relay) vede indirizzi IP e orari, mai i messaggi.
+- Con reti molto restrittive (NAT simmetrici) può servire un ripetitore
+  (TURN) che il progetto non include.
+- Chi non è nella stessa rete può comunque collegarsi: serve il QR/testo
+  la prima volta, poi basta il bus.
+
+
+DOVE SONO LE COSE (mappa rapida)
+- public/                 l'app pubblicabile (sito statico)
+- public/js/crypto/       crittografia: identità, sessione, utility
+- public/js/net/          rete: WebRTC, codici QR, trasporti, squillo, push
+- worker/                 relay opzionale + mini push server (README-push.md)
+- server/                 server HTTPS locale per lo sviluppo
+- tests/                  test automatici (unitari + end-to-end)
+- MEMORY.md, project.md   memoria del progetto e documentazione

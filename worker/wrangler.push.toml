@@ -1,0 +1,26 @@
+name = "urielchat-push"
+main = "src/push.mjs"
+compatibility_date = "2024-09-01"
+
+# Mini push server per le notifiche AD APP CHIUSA (opzionale: l'app funziona
+# senza, ed è spento di default). Vede SOLO metadati (chi vuole svegliare chi,
+# e quando): le notifiche partono vuote, quindi non ci passa alcun contenuto.
+#
+# Deploy:   npx wrangler deploy -c wrangler.push.toml
+#
+# Prima del deploy:
+#   1) crea la KV e incolla l'id qui sotto:
+#        npx wrangler kv namespace create PUSH
+#   2) genera le chiavi VAPID (script incluso, nessuna dipendenza):
+#        npm run vapid            # stampa la chiave pubblica e il JWK privato
+#   3) carica i due secret:
+#        npx wrangler secret put VAPID_PRIVATE_JWK -c wrangler.push.toml
+#        npx wrangler secret put VAPID_PUBLIC      -c wrangler.push.toml
+#        npx wrangler secret put VAPID_SUBJECT     -c wrangler.push.toml  # mailto:tuo@indirizzo
+#   4) nell'app: Impostazioni → incolla l'URL del Worker (https://urielchat-push.<tuo-sub>.workers.dev)
+#      e la chiave pubblica VAPID, poi attiva l'interruttore.
+# Guida completa: worker/README-push.md
+
+[[kv_namespaces]]
+binding = "PUSH"
+id = "INCOLLA_QUI_L_ID_DELLA_KV"

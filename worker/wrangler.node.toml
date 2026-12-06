@@ -1,0 +1,27 @@
+name = "urielchat-node"
+main = "src/node.mjs"
+compatibility_date = "2024-09-01"
+
+# Nodo unificato production-ready su Cloudflare Durable Objects (SQLite + WebSocket Hibernation)
+# Unisce Rendezvous coerente globalmente + Federated BYO-Wake Push.
+#
+# Secret consigliati:
+#   npx wrangler secret put VAPID_PUBLIC      -c wrangler.node.toml
+#   npx wrangler secret put VAPID_PRIVATE_JWK -c wrangler.node.toml
+#   npx wrangler secret put VAPID_SUBJECT     -c wrangler.node.toml   # mailto:tuo@dominio.it
+#   npx wrangler secret put ADMIN_SECRET      -c wrangler.node.toml   # protegge /wake/register
+
+[vars]
+POW_BITS = "12"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "RoomDO"
+
+[[durable_objects.bindings]]
+name = "WAKE"
+class_name = "WakeDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoomDO", "WakeDO"]

@@ -1,0 +1,6 @@
+name = "urielchat-relay"
+main = "src/relay.mjs"
+compatibility_date = "2024-09-01"
+
+# Piano gratuito Cloudflare Workers: 100k richieste/giorno.
+# Questo relay trasporta SOLO blob di handshake WebRTC, mai messaggi.

@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>UrielChat</title>
+  <meta name="description" content="End-to-end encrypted, peer-to-peer chat, serverless." />
+  <meta name="theme-color" content="#05080f" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="UrielChat" />
+  <!--
+    CSP intenzionalmente rigida: nessuno script inline/esterno, nessun oggetto,
+    nessun frame. connect-src https: serve al relay opzionale; wss: serve al bus
+    di incontro su WebSocket (i broker MQTT pubblici). In modalità QR pura
+    l'app non fa alcuna richiesta di rete.
+  -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https: wss:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'" />
+  <link rel="stylesheet" href="./css/style.css" />
+  <link rel="stylesheet" href="./css/screens.css" />
+</head>
+<body>
+
+  <!-- ============ ONBOARDING ============ -->
+  <section id="screen-onboarding" class="screen active" aria-label="Welcome">
+    <div class="center-card">
+      <div class="onboarding-top">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" data-lang-btn="en" aria-pressed="true">EN</button>
+          <button type="button" data-lang-btn="it" aria-pressed="false">IT</button>
+        </div>
+      </div>
+      <img class="logo-big" src="./icons/logo.webp" alt="UrielChat" width="96" height="96" />
+      <h1 class="wordmark cyber">Uriel<span>Chat</span></h1>
+      <form id="form-onboarding" autocomplete="off">
+        <label class="field">
+          <span data-i18n="onb.ask">What should contacts call you?</span>
+          <input id="input-alias" type="text" maxlength="24" required
+                 placeholder="Your name" data-i18n-placeholder="onb.aliasPh" autocomplete="off" spellcheck="false" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-block" data-i18n="onb.create">Create secure identity</button>
+      </form>
+      <ul class="trust-list">
+        <li data-i18n="onb.t1">Keys are generated and stay on this device</li>
+        <li data-i18n="onb.t2">Messages travel directly between devices only</li>
+        <li data-i18n="onb.t3">No accounts, no phone number, no traces</li>
+        <li class="trust-item-accent" data-i18n="onb.t4">No servers</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============ HOME ============ -->
+  <section id="screen-home" class="screen" aria-label="Home">
+    <header class="app-bar">
+      <img src="./icons/logo.webp" alt="UrielChat" width="28" height="28" class="app-bar-logo" />
+      <div class="app-bar-title">UrielChat</div>
+      <div class="lang-switch" role="group" aria-label="Language">
+        <button type="button" data-lang-btn="en" aria-pressed="true">EN</button>
+        <button type="button" data-lang-btn="it" aria-pressed="false">IT</button>
+      </div>
+      <button id="btn-settings" class="icon-btn" aria-label="Settings" data-i18n-aria="nav.settings">⚙</button>
+    </header>
+    <div class="home-body">
+      <div class="home-identity-card">
+        <div id="home-alias" class="home-alias"></div>
+        <p id="home-identity" class="identity-line"></p>
+      </div>
+      <div class="home-actions">
+        <button id="btn-host" class="action-card">
+          <span class="action-icon">▣</span>
+          <span class="action-title" data-i18n="home.hostTitle">Host a chat</span>
+          <span class="action-desc" data-i18n="home.hostDesc">Show QR code to your contact</span>
+        </button>
+        <button id="btn-join" class="action-card">
+          <span class="action-icon">⎋</span>
+          <span class="action-title" data-i18n="home.joinTitle">Join a chat</span>
+          <span class="action-desc" data-i18n="home.joinDesc">Scan your contact's QR code</span>
+        </button>
+        <button id="btn-contacts" class="action-card">
+          <span class="action-icon">👤</span>
+          <span class="action-title" data-i18n="home.contactsTitle">Contacts</span>
+          <span class="action-desc" data-i18n="home.contactsDesc">Saved contacts: reconnect without QR</span>
+        </button>
+        <button id="btn-install" class="action-card install-card" hidden>
+          <span class="action-icon">⤓</span>
+          <span class="action-title" data-i18n="home.installTitle">Install app</span>
+          <span class="action-desc" data-i18n="home.installDesc">On phone or PC, no app store needed</span>
+        </button>
+      </div>
+      <button id="btn-home-mode" class="mode-pill">QR · public bus</button>
+    </div>
+  </section>
+
+  <!-- ============ CONTATTI ============ -->
+  <section id="screen-contacts" class="screen" aria-label="Contacts">
+    <header class="app-bar">
+      <button class="icon-btn btn-back" data-target="screen-home" aria-label="Back" data-i18n-aria="nav.back">‹</button>
+      <div class="app-bar-title" data-i18n="contacts.title">Contacts</div>
+      <span class="app-bar-spacer"></span>
+    </header>
+    <div class="contacts-body">
+      <p id="contacts-empty" class="trust-faint" data-i18n="contacts.empty">No saved contacts yet. Complete a chat and save your peer.</p>
+      <ul id="contacts-list" class="contacts-list"></ul>
+      <p id="contacts-hint" class="explain-small" hidden data-i18n="contacts.hint"></p>
+    </div>
+  </section>
+
+  <!-- ============ HOST (mostra QR) ============ -->
+  <section id="screen-host" class="screen" aria-label="Invite">
+    <header class="app-bar">
+      <button class="icon-btn btn-back" data-target="screen-home" aria-label="Back" data-i18n-aria="nav.back">‹</button>
+      <div class="app-bar-title" data-i18n="host.title">Invite</div>
+      <span class="app-bar-spacer"></span>
+    </header>
+    <div class="center-card">
+      <div class="host-step" id="host-step-1">
+        <h2 class="step-title" id="host-step-title" data-i18n="host.step1">Step 1 of 2 — send your code</h2>
+        <p class="explain" id="host-step-text" data-i18n="host.step1Text">Send this code to your contact (QR, Copy or Share) and paste their answer below. Valid for 20 minutes.</p>
+      </div>
+      <div class="qr-frame">
+        <canvas id="qr-host" width="200" height="200" aria-label="Invite QR code"></canvas>
+      </div>
+      <div class="host-actions">
+        <button id="btn-copy-invite" class="btn btn-ghost" data-i18n="host.copyCode">Copy code</button>
+        <button id="btn-share-invite" class="btn btn-primary" data-i18n="host.share">Share…</button>
+      </div>
+      <details class="host-code-details" open>
+        <summary data-i18n="host.codeSummary">Text code (paste if QR scanner fails)</summary>
+        <textarea id="host-code-text" class="paste-area" rows="3" readonly spellcheck="false" autocomplete="off"></textarea>
+      </details>
+      <p id="host-status" class="status-line" data-i18n="host.waitDefault">Waiting for contact…</p>
+      <div id="host-answer" class="host-answer" hidden>
+        <h2 class="step-title" data-i18n="host.step2Title">Step 2 of 2</h2>
+        <p class="explain" data-i18n="host.step2Text">Your contact scanned your code and now shows theirs. Scan it below or paste it.</p>
+        <div class="camera-frame">
+          <video id="host-camera" playsinline muted autoplay></video>
+          <div class="camera-reticle"></div>
+        </div>
+        <p id="host-camera-error" class="status-line" hidden></p>
+        <textarea id="input-answer" class="paste-area" rows="3"
+                  placeholder="Paste here the code shown on your contact's device"
+                  data-i18n-placeholder="host.answerPh" spellcheck="false" autocomplete="off"></textarea>
+        <button id="btn-complete-answer" class="btn btn-primary btn-block" data-i18n="host.completeBtn">Complete connection</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ JOIN (scansiona / incolla) ============ -->
+  <section id="screen-join" class="screen" aria-label="Connect">
+    <header class="app-bar">
+      <button class="icon-btn btn-back" data-target="screen-home" aria-label="Back" data-i18n-aria="nav.back">‹</button>
+      <div class="app-bar-title" data-i18n="join.title">Connect</div>
+      <span class="app-bar-spacer"></span>
+    </header>
+    <div class="join-body">
+      <div class="join-step">
+        <h2 class="step-title" data-i18n="join.step1">Step 1 of 2</h2>
+        <p class="explain" data-i18n="join.step1Desc">Scan your contact's code with the camera, or paste it.</p>
+      </div>
+      <div class="tabs">
+        <button id="tab-scan" class="tab active" data-i18n="join.tabScan">Scan QR</button>
+        <button id="tab-paste" class="tab" data-i18n="join.tabPaste">Paste code</button>
+      </div>
+      <div id="pane-scan" class="tab-pane active">
+        <div class="camera-frame">
+          <video id="camera-preview" playsinline muted autoplay></video>
+          <div class="camera-reticle"></div>
+          <p id="camera-error" class="status-line" hidden data-i18n="join.camErr">Camera unavailable.</p>
+        </div>
+        <button id="btn-camera-retry" class="btn btn-ghost btn-block" hidden data-i18n="join.retry">Retry</button>
+      </div>
+      <div id="pane-paste" class="tab-pane">
+        <textarea id="input-invite" class="paste-area" rows="5"
+                  placeholder="Paste here the code shown on your contact's device"
+                  data-i18n-placeholder="join.invitePh" spellcheck="false" autocomplete="off"></textarea>
+        <button id="btn-accept-invite" class="btn btn-primary btn-block" data-i18n="join.connectBtn">Connect</button>
+      </div>
+      <p id="join-status" class="status-line"></p>
+    </div>
+  </section>
+
+  <!-- ============ CHAT ============ -->
+  <section id="screen-chat" class="screen" aria-label="Chat">
+    <header class="chat-bar">
+      <button id="btn-chat-back" class="icon-btn" aria-label="Close chat" data-i18n-aria="nav.closeChat">‹</button>
+      <div class="chat-peer">
+        <div id="chat-peer-name" class="chat-peer-name">—</div>
+        <div id="chat-peer-status" class="chat-peer-status"><span class="dot dot-off"></span> <span data-i18n="chat.connecting">connecting…</span></div>
+      </div>
+      <button id="btn-verify" class="icon-btn shield" aria-label="Verify security" data-i18n-aria="nav.verify">🛡</button>
+      <button id="btn-chat-menu" class="icon-btn" aria-label="Menu" data-i18n-aria="nav.menu">⋯</button>
+    </header>
+    <main id="chat-log" class="chat-log" aria-live="polite"></main>
+    <div id="chat-warn" class="chat-warn" hidden></div>
+    <input id="input-file" type="file" hidden />
+    <form id="form-compose" class="composer" autocomplete="off">
+      <button id="btn-attach" type="button" class="icon-btn attach-btn" aria-label="Attach file"
+              title="Send encrypted image/file (EXIF stripped)" data-i18n-title="chat.attachTitle">📎</button>
+      <input id="input-message" type="text" maxlength="4000" placeholder="Message…"
+             data-i18n-placeholder="chat.msgPh" autocomplete="off" enterkeyhint="send" />
+      <button id="btn-send" type="submit" class="send-btn" aria-label="Send">➤</button>
+    </form>
+  </section>
+
+  <!-- ============ CHIAMATA (contatto fidato, senza QR) ============ -->
+  <section id="screen-call" class="screen" aria-label="Call">
+    <header class="app-bar">
+      <button id="btn-call-back" class="icon-btn" aria-label="Cancel call" data-i18n-aria="nav.cancelCall">‹</button>
+      <div class="app-bar-title" data-i18n="call.title">Call</div>
+      <span class="app-bar-spacer"></span>
+    </header>
+    <div class="center-card">
+      <div class="call-avatar" aria-hidden="true"></div>
+      <h2 id="call-peer-name" class="call-peer-name"></h2>
+      <p id="call-status" class="status-line"></p>
+      <p class="explain-small" data-i18n="call.explain">Your contact receives a ring and simply taps Answer within 10 minutes (with app open, or closed if push wake is enabled). Handshake stays E2E encrypted on the rendezvous channel; messages stay direct P2P.</p>
+      <button id="btn-call-cancel" class="btn btn-ghost btn-block" data-i18n="call.cancel">Cancel</button>
+    </div>
+  </section>
+
+  <!-- ============ VERIFICA (safety number) ============ -->
+  <section id="screen-verify" class="screen" aria-label="Verify security">
+    <header class="app-bar">
+      <button class="icon-btn btn-back" data-target="screen-chat" aria-label="Back" data-i18n-aria="nav.back">‹</button>
+      <div class="app-bar-title" data-i18n="verify.title">Verify</div>
+      <span class="app-bar-spacer"></span>
+    </header>
+    <div class="center-card">
+      <p class="explain" data-i18n="verify.explain">Compare this number together in person or over a trusted channel. If the digits match, no one is intercepting your chat.</p>
+      <div id="safety-number" class="safety-number" aria-label="Safety number"></div>
+      <div class="verify-actions">
+        <button id="btn-verify-confirm" class="btn btn-primary" data-i18n="verify.confirm">Digits match</button>
+      </div>
+      <p id="verify-state" class="status-line"></p>
+    </div>
+  </section>
+
+  <!-- ============ IMPOSTAZIONI ============ -->
+  <section id="screen-settings" class="screen" aria-label="Settings">
+    <header class="app-bar">
+      <button class="icon-btn btn-back" data-target="screen-home" aria-label="Back" data-i18n-aria="nav.back">‹</button>
+      <div class="app-bar-title" data-i18n="settings.title">Settings</div>
+      <div class="lang-switch" role="group" aria-label="Language">
+        <button type="button" data-lang-btn="en" aria-pressed="true">EN</button>
+        <button type="button" data-lang-btn="it" aria-pressed="false">IT</button>
+      </div>
+    </header>
+    <div class="settings-body">
+      <div class="settings-group">
+        <h2 data-i18n="settings.identityH">Identity</h2>
+        <div id="settings-alias" class="settings-alias"></div>
+        <p id="settings-fingerprint" class="mono-small"></p>
+        <p id="settings-ecdh" class="mono-small" title="Public exchange key: used by contacts to call you without QR" data-i18n-title="settings.ecdhTitle"></p>
+        <p id="settings-integrity" class="mono-small"></p>
+      </div>
+      <div class="settings-group">
+        <h2 data-i18n="settings.securityH">Security</h2>
+        <label class="toggle-row">
+          <input id="toggle-stun" type="checkbox" />
+          <span data-i18n="settings.stunLabel">Allow STUN</span>
+        </label>
+        <input id="input-ice-servers" type="text" placeholder="Optional custom STUN/TURN (e.g. stun:... or JSON)"
+               data-i18n-placeholder="settings.icePh" spellcheck="false" autocomplete="off" />
+        <p class="explain-small" data-i18n="settings.historyNote">History is never saved: chats live in memory only and vanish when you close the app. Only your identity keys and saved contacts remain on device.</p>
+        <div class="host-actions">
+          <button id="btn-lock-setup" type="button" class="btn btn-ghost" data-i18n="settings.lockSet">Set lock PIN</button>
+          <button id="btn-lock-bio" type="button" class="btn btn-ghost" hidden data-i18n="settings.lockBioEnable">Enable biometrics (WebAuthn)</button>
+          <button id="btn-lock-clear" type="button" class="btn btn-ghost" hidden data-i18n="settings.lockClear">Remove PIN</button>
+        </div>
+        <p id="lock-state" class="explain-small"></p>
+      </div>
+      <div class="settings-group">
+        <h2 data-i18n="settings.channelH">Rendezvous channel (saved contacts)</h2>
+        <p class="explain-small" data-i18n="settings.channelDesc">After first pairing, saved contacts reconnect without scanning QR again: fingerprints act as address. The channel carries only E2E encrypted envelopes, never messages.</p>
+        <select id="select-transport" class="settings-select" aria-label="Rendezvous transport">
+          <option value="mqtt" data-i18n="settings.trMqtt">Public bus (MQTT-over-WSS)</option>
+          <option value="nostr" data-i18n="settings.trNostr">Decentralized Nostr Relays</option>
+          <option value="node-ws" data-i18n="settings.trNodeWs">Personal Node / WebSocket Relay</option>
+        </select>
+        <input id="input-relay-url" type="url" placeholder="(empty = bus/nostr) https://your-node.workers.dev"
+               data-i18n-placeholder="settings.relayPh" spellcheck="false" autocomplete="off" />
+        <p id="relay-state" class="explain-small"></p>
+        <p class="explain-small" data-i18n="settings.channelHint">Normally your peer only rings while the app is open (even in background). To wake a closed app, see the option below.</p>
+      </div>
+      <div class="settings-group">
+        <h2 data-i18n="settings.ringH">Saved contact notifications</h2>
+        <p class="explain-small" data-i18n="settings.ringDesc">While the app is open, incoming calls from saved contacts show an Answer banner (no QR needed).</p>
+        <label class="toggle-row">
+          <input id="toggle-ring" type="checkbox" />
+          <span data-i18n="settings.ringToggle">Listen for saved contact calls</span>
+        </label>
+        <button id="btn-notify-permission" class="btn btn-ghost btn-block" data-i18n="settings.notifyBtn">Enable system notifications</button>
+        <p id="notify-state" class="explain-small"></p>
+      </div>
+      <div class="settings-group">
+        <h2 data-i18n="settings.pushH">Closed-app notifications (optional)</h2>
+        <p class="explain-small" data-i18n="settings.pushDesc">Disabled by default. Normally calls ring only while the app is open. When enabled, a push worker you choose below can wake the device even when closed.</p>
+        <p class="explain-small warn-box" data-i18n="settings.pushWarn">Privacy trade-off: the server sees who wants to wake whom and when (metadata only), never contents — push notifications carry zero payload ("someone is calling"). Off keeps the app 100% serverless.</p>
+        <input id="input-push-url" type="url" placeholder="https://your-push.workers.dev"
+               data-i18n-placeholder="settings.pushUrlPh" spellcheck="false" autocomplete="off" />
+        <input id="input-push-vapid" type="text" placeholder="VAPID public key (base64url)"
+               data-i18n-placeholder="settings.pushVapidPh" spellcheck="false" autocomplete="off" />
+        <input id="input-push-admin" type="password" placeholder="Optional Admin Secret (urielchat-node)"
+               data-i18n-placeholder="settings.pushAdminPh" spellcheck="false" autocomplete="off" />
+        <p id="push-state" class="explain-small"></p>
+        <label class="toggle-row">
+          <input id="toggle-push" type="checkbox" />
+          <span data-i18n="settings.pushToggle">Wake app even when closed (uses specified server)</span>
+        </label>
+        <p class="explain-small" data-i18n="settings.pushDoc">Worker code is included in worker/README-push.md and runs free on Cloudflare. On iPhone/iPad it requires installing the PWA to Home Screen.</p>
+      </div>
+      <div class="settings-group danger-zone">
+        <h2 data-i18n="settings.dangerH">Danger zone</h2>
+        <button id="btn-wipe" class="btn btn-danger btn-block" data-i18n="settings.wipeBtn">Erase everything from this device</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ BLOCCO PIN ============ -->
+  <section id="screen-lock" class="screen" aria-label="Unlock app">
+    <div class="center-card">
+      <div class="onboarding-top">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" data-lang-btn="en" aria-pressed="true">EN</button>
+          <button type="button" data-lang-btn="it" aria-pressed="false">IT</button>
+        </div>
+      </div>
+      <h1 class="wordmark cyber">Uriel<span>Chat</span></h1>
+      <p class="explain" data-i18n="lock.desc">Enter your unlock PIN to access identity and contacts.</p>
+      <form id="form-unlock" autocomplete="off">
+        <label class="field">
+          <span data-i18n="lock.pinLabel">PIN</span>
+          <input id="input-unlock-pin" type="password" inputmode="numeric" required placeholder="••••" autocomplete="off" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-block" data-i18n="lock.unlockBtn">Unlock</button>
+      </form>
+      <button id="btn-unlock-bio" type="button" class="btn btn-ghost btn-block" hidden data-i18n="lock.bioBtn">Unlock with biometrics</button>
+      <p id="unlock-error" class="status-line"></p>
+    </div>
+  </section>
+
+  <!-- overlays -->
+  <div id="menu-sheet" class="sheet" hidden>
+    <button id="menu-verify" data-i18n="menu.verify">Verify security</button>
+    <button id="menu-save-contact" data-i18n="menu.saveContact">Save contact</button>
+    <button id="menu-ttl">Disappearing messages: Off</button>
+    <button id="menu-wipe-chat" data-i18n="menu.wipeChat">Clear this chat</button>
+    <button id="menu-disconnect" class="danger" data-i18n="menu.disconnect">Close chat</button>
+    <button id="menu-cancel" data-i18n="menu.cancel">Cancel</button>
+  </div>
+  <div id="menu-backdrop" class="sheet-backdrop" hidden></div>
+  <div id="uc-modal" class="uc-modal-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="uc-modal-title" hidden>
+    <div class="uc-modal-card">
+      <h3 id="uc-modal-title">UrielChat</h3>
+      <p id="uc-modal-msg"></p>
+      <input id="uc-modal-input" class="paste-area" hidden autocomplete="off" spellcheck="false" />
+      <div class="uc-modal-actions">
+        <button id="uc-modal-cancel" type="button" class="btn btn-ghost" data-i18n="menu.cancel">Cancel</button>
+        <button id="uc-modal-ok" type="button" class="btn btn-primary" data-i18n="menu.confirm">Confirm</button>
+      </div>
+    </div>
+  </div>
+  <div id="call-banner" class="call-banner" role="alertdialog" aria-live="assertive" aria-labelledby="call-banner-text" hidden>
+    <span id="call-banner-text" class="call-banner-text"></span>
+    <span class="call-banner-actions">
+      <button id="btn-ring-answer" class="btn btn-primary" data-i18n="ring.answer">Answer</button>
+      <button id="btn-ring-ignore" class="btn btn-ghost" data-i18n="ring.ignore">Ignore</button>
+    </span>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

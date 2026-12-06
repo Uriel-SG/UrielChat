@@ -1,0 +1,20 @@
+# UrielChat — artifacts never committed or published
+certs/
+.wrangler/
+
+# Dependencies and test outputs
+node_modules/
+test-results/
+playwright-report/
+
+# Local notes, internal audits, and loose source images
+MEMORY.md
+project.md
+.clinerules
+REVIEW_AND_IMPROVEMENT_PLAN.md
+/bg_cyber.webp
+/urielsec-logo.webp
+
+# Command logs
+*-out.txt
+*-err.txt

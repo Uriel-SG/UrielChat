@@ -1,0 +1,149 @@
+/**
+ * UrielChat — Service Worker (offline PWA).
+ *
+ * Strategia network-first con fallback cache:
+ * - Online: le risorse stessa-origine arrivano SEMPRE dalla rete (aggiorni
+ *   l'app e il telefono si allinea al prossimo caricamento) e la cache si
+ *   aggiorna in background.
+ * - Offline: si serve la cache; per le navigazioni vale la app shell.
+ * - Cross-origin (rendezvous relay opzionale): mai toccato.
+ *
+ * NOTA: cache-first è giusto per icone, ma per HTML/CSS/JS rende
+ * indesiderabili aggiornamenti (cache "avvelenata" durante lo sviluppo).
+ */
+
+const CACHE = 'urielchat-v31'; // bump = la vecchia cache viene eliminata
+const APP_SHELL = [
+  './',
+  './index.html',
+  './manifest.webmanifest',
+  './css/style.css',
+  './css/screens.css',
+  './js/main.js',
+  './js/scan.js',
+  './js/crypto/util.js',
+  './js/crypto/identity.js',
+  './js/crypto/session.js',
+  './js/crypto/ml-kem-768.js',
+  './js/crypto/schnorr-secp256k1.js',
+  './js/store/db.js',
+  './js/store/vault.js',
+  './js/ui/i18n.js',
+  './js/ui/modal.js',
+  './js/ui/integrity.js',
+  './js/net/channel.js',
+  './js/net/connect.js',
+  './js/net/invite.js',
+  './js/net/rendezvous.js',
+  './js/net/envelope.js',
+  './js/net/rendezvous-flow.js',
+  './js/net/ring.js',
+  './js/net/push.js',
+  './js/net/media.js',
+  './js/net/transport/index.js',
+  './js/net/transport/mqtt-ws.js',
+  './js/net/transport/public-bus.js',
+  './js/net/transport/relay-transport.js',
+  './js/net/transport/nostr-transport.js',
+  './js/net/transport/node-ws-transport.js',
+  './js/vendor/qrcode.js',
+  './js/vendor/jsqr.js',
+  './icons/icon.svg',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon-maskable-512.png',
+  './icons/apple-touch-icon-180.png',
+  './icons/logo.webp',
+  './icons/bg_cyber.webp',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    await cache.addAll(APP_SHELL);
+    await self.skipWaiting();
+  })());
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    for (const k of keys) {
+      if (k !== CACHE) await caches.delete(k);
+    }
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  const url = new URL(req.url);
+
+  // SOLO GET, SOLO stessa origine, mai endpoint API/WS (/relay, /push, /wake, /ws)
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (/^\/(relay|push|wake|ws)(?:\/|$)/.test(url.pathname)) return;
+
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    try {
+      const res = await fetch(req);
+      if (res.ok && res.type === 'basic') {
+        const put = cache.put(req, res.clone()).catch(() => {});
+        try { event.waitUntil(put); } catch { /* evento già concluso */ }
+      }
+      return res;
+    } catch {
+      // OFFLINE: cache
+      const cached = await cache.match(req, { ignoreSearch: true });
+      if (cached) return cached;
+      if (req.mode === 'navigate') {
+        const fallback = await cache.match('./index.html');
+        if (fallback) return fallback;
+      }
+      return new Response('', { status: 504, statusText: 'offline' });
+    }
+  })());
+});
+
+/* ---------- push: notifiche AD APP CHIUSA (opt-in) ---------- */
+
+/**
+ * Il push arriva VUOTO (nessun payload): così né il mini server né il servizio
+ * push del browser hanno qualcosa da leggere. Si mostra un avviso generico;
+ * aprendo l'app si vede chi sta chiamando. Il flusso è: notifica → l'utente
+ * tocca → l'app si apre → lì parte il collegamento (il chiamante insiste per
+ * diversi minuti, quindi c'è tempo).
+ */
+self.addEventListener('push', (event) => {
+  event.waitUntil(self.registration.showNotification('UrielChat', {
+    body: 'Qualcuno ti sta chiamando. Tocca per aprire l\'app.',
+    tag: 'urielchat-push',
+    renotify: true,
+    icon: './icons/icon-192.png',
+    badge: './icons/icon-192.png',
+    data: { url: './' },
+  }));
+});
+
+/* ---------- notifiche ---------- */
+
+/**
+ * Le notifiche di chiamata sono mostrate dal Service Worker
+ * (`registration.showNotification`): su Android `new Notification()` non è
+ * supportato, quindi questa è l'unica strada che funziona ovunque.
+ * Toccando la notifica si riporta in primo piano l'app già aperta.
+ */
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = (event.notification.data && event.notification.data.url) || './';
+  event.waitUntil((async () => {
+    const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of clientList) {
+      if ('focus' in client) {
+        try { await client.focus(); return; } catch { /* prova il prossimo */ }
+      }
+    }
+    if (self.clients.openWindow) await self.clients.openWindow(target);
+  })());
+});
+

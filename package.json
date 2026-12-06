@@ -1,0 +1,25 @@
+{
+  "name": "urielchat",
+  "version": "0.1.0",
+  "private": true,
+  "description": "UrielChat — chat E2E peer-to-peer senza server, installabile come PWA",
+  "type": "module",
+  "main": "server/server.mjs",
+  "scripts": {
+    "dev": "node server/server.mjs",
+    "tls:locale": "node scripts/tls-locale.mjs",
+    "vendor:jsqr": "node scripts/vendor-jsqr.mjs",
+    "icons": "node scripts/make-icons.mjs",
+    "vapid": "node scripts/make-vapid.mjs",
+    "test": "node tests/run.mjs",
+    "test:e2e": "playwright test"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@playwright/test": "^1.63.0",
+    "jsqr": "1.4.0"
+  }
+}

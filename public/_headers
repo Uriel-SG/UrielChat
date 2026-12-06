@@ -1,0 +1,37 @@
+# UrielChat — header di produzione (Cloudflare Pages, Netlify: file `_headers`).
+#
+# ATTENZIONE: la Content-Security-Policy qui sotto deve restare IDENTICA a
+# quella nel <meta> di index.html. Le due policy si INTERSECANO: se una delle
+# due non consente `wss:`, il bus di incontro smette di funzionare.
+# Il test tests/manifest.test.mjs verifica proprio questo.
+
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https: wss:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(self), microphone=(), geolocation=(), payment=()
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: credentialless
+  Cross-Origin-Resource-Policy: same-origin
+
+# Il service worker e il manifest devono essere sempre riverificati: se
+# restano in cache a lungo, gli aggiornamenti dell'app non arrivano.
+/sw.js
+  Cache-Control: no-cache
+
+/manifest.webmanifest
+  Cache-Control: no-cache
+
+/
+  Cache-Control: public, max-age=0, must-revalidate
+
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+/css/*
+  Cache-Control: public, max-age=0, must-revalidate
+
+/js/*
+  Cache-Control: public, max-age=0, must-revalidate

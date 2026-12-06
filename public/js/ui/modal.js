@@ -1,0 +1,62 @@
+/**
+ * UrielChat — modali custom accessibili (sostituiscono window.confirm/prompt).
+ */
+import { t } from './i18n.js';
+
+const el = (id) => document.getElementById(id);
+
+function showDialog({ title, message, inputPlaceholder = null, inputType = 'text', okText = t('menu.confirm'), cancelText = t('menu.cancel'), danger = false }) {
+  const wrap = el('uc-modal');
+  const titleEl = el('uc-modal-title');
+  const msgEl = el('uc-modal-msg');
+  const inputEl = el('uc-modal-input');
+  const okBtn = el('uc-modal-ok');
+  const cancelBtn = el('uc-modal-cancel');
+
+  if (!wrap) return Promise.resolve(inputPlaceholder !== null ? null : false);
+
+  titleEl.textContent = title || 'UrielChat';
+  msgEl.textContent = message || '';
+  if (inputPlaceholder !== null) {
+    inputEl.hidden = false;
+    inputEl.type = inputType;
+    inputEl.value = '';
+    inputEl.placeholder = inputPlaceholder;
+  } else {
+    inputEl.hidden = true;
+    inputEl.value = '';
+  }
+  okBtn.textContent = okText;
+  cancelBtn.textContent = cancelText;
+  okBtn.className = danger ? 'btn btn-danger' : 'btn btn-primary';
+  wrap.hidden = false;
+  setTimeout(() => (inputPlaceholder !== null ? inputEl : okBtn).focus(), 10);
+
+  return new Promise((resolve) => {
+    const finish = (accepted) => {
+      wrap.hidden = true;
+      okBtn.removeEventListener('click', onOk);
+      cancelBtn.removeEventListener('click', onCancel);
+      document.removeEventListener('keydown', onKey);
+      if (inputPlaceholder !== null) resolve(accepted ? inputEl.value : null);
+      else resolve(Boolean(accepted));
+    };
+    const onOk = () => finish(true);
+    const onCancel = () => finish(false);
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+      else if (e.key === 'Enter' && inputPlaceholder !== null) { e.preventDefault(); finish(true); }
+    };
+    okBtn.addEventListener('click', onOk);
+    cancelBtn.addEventListener('click', onCancel);
+    document.addEventListener('keydown', onKey);
+  });
+}
+
+export function confirmModal(message, opts = {}) {
+  return showDialog({ message, ...opts, inputPlaceholder: null });
+}
+
+export function promptModal(message, opts = {}) {
+  return showDialog({ message, inputPlaceholder: opts.placeholder ?? '', ...opts });
+}

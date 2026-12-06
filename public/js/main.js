@@ -1,0 +1,1867 @@
+/**
+ * UrielChat — entry point dell'app.
+ * Orchestrazione schermate, flussi host/join, chat, impostazioni.
+ * Nessun framework: DOM API dirette. Messaggi renderizzati SOLO via
+ * textContent (CSP senza inline e anti-XSS by design).
+ */
+
+import { createIdentity, loadIdentity, sanitizeAlias } from './crypto/identity.js';
+import { formatFingerprint, safetyNumber, toHex } from './crypto/util.js';
+import { encryptMessage, decryptMessage, destroySession, mixPqSecret } from './crypto/session.js';
+import {
+  mlKem768KeyGen, mlKem768Encaps, mlKem768Decaps,
+  ML_KEM_768_EK_BYTES, ML_KEM_768_CT_BYTES,
+} from './crypto/ml-kem-768.js';
+import { drawQr } from './net/channel.js';
+import { hostConnection, joinConnection } from './net/connect.js';
+import { INVITE_PREFIX, ANSWER_PREFIX } from './net/invite.js';
+import { canScanQr, ensureVideoPlaying, startScanLoop } from './scan.js';
+import { RendezvousClient } from './net/rendezvous.js';
+import { createRendezvousTransport } from './net/transport/index.js';
+import { reachContact } from './net/rendezvous-flow.js';
+import { RingListener } from './net/ring.js';
+import {
+  enablePush, disablePush, unregisterContactPush, registerCapability, revokeCapability,
+  pushBase, probePush, wakeContact, pushSupported, loadPushConfig, savePushConfig,
+} from './net/push.js';
+import { prepareOutboundFile, chunkBytes, reassembleChunks, MAX_FILE_BYTES } from './net/media.js';
+import { dbWipeAll } from './store/db.js';
+import {
+  CONTACTS_KEY, normalizeContactsList, loadVaultContacts, saveVaultContacts,
+  isLockEnabled, isVaultUnlocked, setupLock, clearLock, verifyPin,
+  isBiometricSupported, isBiometricEnabled, enableBiometricLock,
+  unlockWithBiometric, disableBiometricLock,
+} from './store/vault.js';
+import { confirmModal, promptModal } from './ui/modal.js';
+import { computeAppIntegrity } from './ui/integrity.js';
+import { t, setLang, applyI18n, onLangChange } from './ui/i18n.js';
+
+// Frame-busting difensivo nel caso l'host non applichi X-Frame-Options / frame-ancestors
+if (window.top !== window.self) {
+  try { window.top.location = window.self.location; } catch { /* cross-origin */ }
+  document.documentElement.textContent = '';
+  throw new Error('embedding in frame non consentito');
+}
+
+/* ---------- helpers DOM ---------- */
+
+const $ = (id) => document.getElementById(id);
+
+function showScreen(id) {
+  document.querySelectorAll('.screen').forEach((s) => s.classList.remove('active'));
+  $(id).classList.add('active');
+  // privacy: una fotocamera vive SOLO sulla sua schermata (prima restava
+  // accesa tornando indietro da "Unisciti" con la freccia)
+  if (id !== 'screen-join') stopCamera($('camera-preview'));
+  if (id !== 'screen-host') stopCamera($('host-camera'));
+  syncBackGuard(id);
+}
+
+/* ---------- tasto/gesto "indietro" di sistema (Android, browser) ---------- */
+
+const ROOT_SCREENS = new Set(['screen-home', 'screen-onboarding', 'screen-lock']);
+let backArmed = false;
+let skipPop = 0;
+let backModalOpen = false;
+
+try { history.replaceState({ uc: 'base' }, ''); } catch { /* ambiente senza History API */ }
+
+function syncBackGuard(id) {
+  try {
+    if (!ROOT_SCREENS.has(id) && !backArmed) {
+      history.pushState({ uc: 'app' }, '');
+      backArmed = true;
+    } else if (ROOT_SCREENS.has(id) && backArmed) {
+      backArmed = false;
+      skipPop++;
+      history.back();
+    }
+  } catch { /* History API non disponibile */ }
+}
+
+/** Azione "indietro" della schermata attiva. false = siamo alla radice. */
+async function handleSystemBack() {
+  if (!$('menu-sheet').hidden) { closeMenu(); return true; }
+  const active = document.querySelector('.screen.active');
+  if (!active || ROOT_SCREENS.has(active.id)) return false;
+  if (active.id === 'screen-chat') {
+    const viva = activeConn?.channel && !activeConn.gone && activeConn.channel.readyState === 'open';
+    if (viva && !(await confirmModal(t('chat.closeConfirm'), { danger: true }))) return true;
+    $('btn-chat-back').click();
+    return true;
+  }
+  const inAttesa = (active.id === 'screen-host' && activeConn?.pending && !activeConn.session)
+    || (active.id === 'screen-call' && callTransport);
+  if (inAttesa && !(await confirmModal(t('back.pendingCancel'), { danger: true }))) return true;
+  if (active.id === 'screen-call') { $('btn-call-back').click(); return true; }
+  const btn = active.querySelector('.btn-back');
+  if (btn) btn.click(); else showScreen('screen-home');
+  return true;
+}
+
+window.addEventListener('popstate', async () => {
+  if (skipPop > 0) { skipPop--; return; }
+  if (backModalOpen) return;
+  backArmed = false;
+  backModalOpen = true;
+  try {
+    await handleSystemBack();
+  } finally {
+    backModalOpen = false;
+  }
+  const active = document.querySelector('.screen.active');
+  if (active && !ROOT_SCREENS.has(active.id)) syncBackGuard(active.id);
+});
+
+/** Testo di errore mai vuoto (alcune eccezioni del browser non hanno message). */
+function errMsg(err) {
+  return (err && (err.message || err.name)) || t('err.unknown');
+}
+
+function toast(msg, ms = 2600) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => { el.hidden = true; }, ms);
+}
+
+function setStatus(el, text) { el.textContent = text; }
+
+/* ---------- stato ---------- */
+
+let identity = null;
+let activeConn = null;   // { pc, channel, session, peerAlias, peerFingerprint, peerEcdhPubHex }
+let callTransport = null; // trasporto di rendezvous attivo (per annullare la chiamata)
+let callKick = null;      // ripubblicazione immediata al ritorno in primo piano
+let accepting = false;   // guardia: un solo acceptInvite alla volta
+let ringListener = null;   // ascolto delle chiamate dei contatti salvati
+let ringTransport = null;  // trasporto dedicato allo squillo (separato dalle chiamate)
+let ringWatchdog = null;   // controllo periodico: l'ascolto non deve morire in silenzio
+let ringSeq = 0;           // generazione avvio ring (evita race condition)
+let ringStarting = false;
+let contactsCache = [];    // cache in memoria per vault cifrato/sync
+let chatTtlSec = 0;        // 0 = messaggi permanenti fino a chiusura; >0 = effimeri
+const incomingFiles = new Map();
+let pendingRingContact = null; // contatto che ha squillato e attende risposta
+let installEvent = null;       // prompt di installazione PWA (Chromium)
+let waitCountdown = null;      // conto alla rovescia dell attesa in corso
+let flowSeq = 0;               // tentativo di collegamento corrente: i vecchi non toccano lo stato
+let bannerTimer = null;        // il banner "ti sta chiamando" non resta per sempre
+const ringIgnoredUntil = new Map(); // fingerprint -> ms: "Ignora" zittisce quel contatto per un po'
+
+const CALL_TIMEOUT_MS = 600000; // 10 minuti di attesa per "Collega" sui contatti salvati
+const BANNER_MS = 75000;        // lo squillo si rinnova ogni 60 s: oltre, il chiamante ha smesso
+const IGNORE_MS = 5 * 60000;    // dopo "Ignora" niente banner da quel contatto per 5 minuti
+
+/* ---------- impostazioni persistenti ---------- */
+
+const STUN_KEY = 'urielchat-stun-v1';
+const ICE_KEY = 'urielchat-ice-v1';
+const TRANSPORT_KEY = 'urielchat-transport-v1';
+function useStun() { return $('toggle-stun').checked; }
+try { $('toggle-stun').checked = localStorage.getItem(STUN_KEY) === '1'; } catch { /* storage bloccato */ }
+$('toggle-stun').addEventListener('change', () => {
+  try { localStorage.setItem(STUN_KEY, $('toggle-stun').checked ? '1' : '0'); } catch { /* storage bloccato */ }
+});
+
+function getTransportMode() {
+  try {
+    const m = localStorage.getItem(TRANSPORT_KEY);
+    return m === 'nostr' || m === 'node-ws' ? m : 'mqtt';
+  } catch { return 'mqtt'; }
+}
+
+function getCustomIceServers() {
+  try {
+    const raw = (localStorage.getItem(ICE_KEY) || '').trim();
+    if (!raw) return null;
+    if (raw.startsWith('[')) {
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) && arr.length ? arr : null;
+    }
+    const urls = raw.split(/[\s,]+/).filter((u) => /^(stuns?|turns?):/i.test(u));
+    return urls.length ? [{ urls }] : null;
+  } catch { return null; }
+}
+
+/* ---------- errori sempre visibili ---------- */
+
+window.addEventListener('error', (e) => {
+  toast(t('err.generic', { err: e.message || t('err.unknown') }), 5000);
+});
+window.addEventListener('unhandledrejection', (e) => {
+  toast(t('err.generic', { err: e.reason?.message || String(e.reason || t('err.unknown')) }), 5000);
+});
+
+/* ---------- onboarding ---------- */
+
+$('form-onboarding').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  let alias;
+  try {
+    alias = sanitizeAlias($('input-alias').value);
+  } catch (err) {
+    toast(errMsg(err) === 'alias non valido' ? t('onb.errInvalid') : errMsg(err));
+    return;
+  }
+  try {
+    identity = await createIdentity(alias);
+    await enterHome();
+  } catch (err) {
+    toast(t('onb.errFail', { err: errMsg(err) }), 6000);
+  }
+});
+
+async function enterHome() {
+  $('home-alias').textContent = identity.alias;
+  $('home-identity').textContent = t('home.fpLabel', { fp: formatFingerprint(identity.fingerprint) });
+  contactsCache = await loadVaultContacts();
+  showScreen('screen-home');
+  startRinging().catch(() => { /* niente rete: le chiamate QR funzionano comunque */ });
+}
+
+/* ---------- modalità QR: host ---------- */
+
+$('btn-host').addEventListener('click', async () => {
+  teardownConnection(); // chiude eventuale sessione precedente
+  const attempt = ++flowSeq;
+  showScreen('screen-host');
+  // registrato PRIMA di ogni await: se l'utente esce mentre si prepara il
+  // codice (fino a 6 s con STUN) la sessione non deve nascere orfana
+  const stillHere = () => attempt === flowSeq && $('screen-host').classList.contains('active');
+  onLeaveScreen('screen-host', () => { if (attempt === flowSeq && !activeConn?.session) teardownConnection(); });
+  setStatus($('host-status'), t('host.prep'));
+  $('host-answer').hidden = true;
+  $('host-step-title').textContent = t('host.step1');
+  $('host-step-text').textContent = t('host.step1Text');
+  $('host-code-text').value = '';
+  try {
+    const conn = await hostConnection(identity, { useStun: useStun(), iceServers: getCustomIceServers() });
+    if (!stillHere()) { conn.cancel(); return; }
+    activeConn = { pc: conn.pc, channel: conn.channel, pending: conn };
+
+    $('host-code-text').value = conn.invite;
+    drawQr($('qr-host'), conn.invite);
+    showWaitCountdown('host-status', conn.waitTimeoutMs, t('host.waitAnswer'), () => {
+      $('btn-complete-answer').disabled = true;
+      reportFailure(t('host.expired'));
+    });
+    watchIce(conn.pc, () => Boolean(activeConn?.session));
+
+    $('btn-copy-invite').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(conn.invite);
+        toast(t('host.copied'));
+      } catch {
+        toast(t('host.copyFail'));
+      }
+    };
+    $('btn-share-invite').onclick = async () => {
+      if (navigator.share) {
+        try {
+          await navigator.share({ title: t('host.shareTitle'), text: conn.invite });
+        } catch { /* condivisione annullata */ }
+      } else {
+        try {
+          await navigator.clipboard.writeText(conn.invite);
+          toast(t('host.shareFallback'));
+        } catch {
+          toast(t('host.shareUnsupported'));
+        }
+      }
+    };
+
+    startHostAnswerCapture(conn, stillHere);
+  } catch (err) {
+    if (attempt === flowSeq) setStatus($('host-status'), t('err.hostWait', { err: errMsg(err) }));
+  }
+});
+
+
+/* --- host: cattura la risposta del contatto e completa l'handshake --- */
+
+async function startHostAnswerCapture(conn, stillHere) {
+  $('host-answer').hidden = false;
+  $('btn-complete-answer').disabled = false;
+  $('input-answer').value = '';
+
+  let finished = false;   // true solo su successo: ferma scanner e fotocamera
+  let inFlight = false;   // evita doppi complete() concorrenti
+  const tryComplete = async (payload) => {
+    if (finished || inFlight) return;
+    const answer = extractCode(payload, ANSWER_PREFIX);
+    if (!answer) return;
+    inFlight = true;
+    stopWaitCountdown();   // da qui in poi lo stato dice cosa succede davvero
+    setStatus($('host-status'), t('host.answerGot'));
+    try {
+      const ready = await conn.complete(answer);
+      finished = true;
+      stopCamera($('host-camera'));
+      finishConnection(ready);
+    } catch (err) {
+      setStatus($('host-status'), t('host.answerRejected', { err: errMsg(err) }));
+      toast(t('host.answerRejected', { err: errMsg(err) }), 6000);
+    } finally {
+      inFlight = false;
+    }
+  };
+
+  // "Completa" (incolla) funziona SUBITO. BUG CORRETTO: il pulsante veniva
+  // collegato solo DOPO l'apertura della fotocamera; con fotocamera lenta, o con
+  // il popup del permesso ancora aperto, il click andava perso (e la risposta
+  // incollata veniva perfino cancellata) → "timeout connessione".
+  $('btn-complete-answer').onclick = async () => {
+    await tryComplete($('input-answer').value.trim());
+  };
+
+  await openCamera($('host-camera'), $('host-camera-error'), stillHere);
+  if (!stillHere() || finished) return;
+
+  // BarcodeDetector se c'è, altrimenti jsQR vendored: funziona anche su iOS/Firefox
+  const stopScan = startScanLoop(
+    $('host-camera'),
+    (text) => { tryComplete(text); },
+    () => !finished && stillHere(),
+  );
+  // un loop per sessione: chiuso all'uscita (prima se ne accumulava uno per ogni "Ospita")
+  onLeaveScreen('screen-host', stopScan);
+}
+
+/* ---------- fotocamera e stato visibile ---------- */
+
+const openStreams = new Set();
+
+/**
+ * Apre la fotocamera su un <video>.
+ * BUG CORRETTO: senza video.play() atteso, iOS/Safari (e alcuni Android)
+ * lasciano il video NERO anche con i permessi concessi. Qui il play() è
+ * sempre atteso e ogni esito negativo viene SPIEGATO all'utente, con la
+ * via d'uscita "incolla il codice" sempre disponibile.
+ */
+async function openCamera(video, errorEl, stillWanted = () => true) {
+  const fail = (msg) => {
+    if (errorEl) { errorEl.hidden = false; errorEl.textContent = msg; }
+    return false;
+  };
+  if (!navigator.mediaDevices?.getUserMedia) {
+    return fail(t('cam.unavailable'));
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } },
+      audio: false,
+    });
+    if (!stillWanted()) {   // l'utente è già uscito: niente fotocamera accesa di nascosto
+      stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
+    openStreams.add(stream);
+    video.srcObject = stream;
+    const ok = await ensureVideoPlaying(video);
+    if (!ok) return fail(t('cam.noFrames'));
+    if (!canScanQr()) return fail(t('cam.noQr'));
+    if (errorEl) errorEl.hidden = true;
+    return true;
+  } catch (err) {
+    return fail(t('cam.denied', { name: err.name || t('err.unknown') }));
+  }
+}
+
+/** Spegne una fotocamera (privacy: nessun frame catturato fuori schermata). */
+function stopCamera(video) {
+  const stream = video?.srcObject;
+  if (stream?.getTracks) {
+    stream.getTracks().forEach((t) => t.stop());
+    openStreams.delete(stream);
+  }
+  if (video) video.srcObject = null;
+}
+
+/** Spegne TUTTE le fotocamere aperte (chiusura chat, wipe, annullamento). */
+function stopAllCameras() {
+  for (const stream of openStreams) stream.getTracks().forEach((t) => t.stop());
+  openStreams.clear();
+  for (const id of ['camera-preview', 'host-camera']) {
+    const v = $(id);
+    if (v) v.srcObject = null;
+  }
+}
+
+/** Estrae un codice UC2 del tipo atteso dal testo grezzo (QR o incollato). */
+function extractCode(raw, prefix) {
+  const text = String(raw || '').trim().replace(/\s+/g, '');
+  return text.startsWith(prefix) ? text : null;
+}
+
+/** elemento di stato della schermata ATTIVA (gli errori vanno dove si vedono) */
+function visibleStatus() {
+  if ($('screen-call').classList.contains('active')) return $('call-status');
+  if ($('screen-join').classList.contains('active')) return $('join-status');
+  return $('host-status');
+}
+
+/** Errore del flusso di collegamento: sempre visibile + toast. */
+function reportFailure(message) {
+  setStatus(visibleStatus(), '✗ ' + message);
+  toast(message, 6000);
+}
+
+/**
+ * Conto alla rovescia sull'elemento di stato.
+ *
+ * PERCHE: lo scambio manuale del codice richiede minuti (copiare, inviare,
+ * incollare). Senza un indicatore l'utente crede che l'app si sia bloccata e
+ * ricomincia da capo. Il contatore si ferma da solo allo scadere, quando la
+ * chat si apre (finishConnection) o quando si annulla (teardownConnection).
+ */
+function showWaitCountdown(elId, totalMs, prefix, onExpire = null) {
+  stopWaitCountdown();
+  const el = $(elId);
+  const label = prefix || t('host.waitDefault');
+  const deadline = Date.now() + totalMs;
+  let id = 0;
+  const tick = () => {
+    const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+    const m = Math.floor(left / 60);
+    const s = String(left % 60).padStart(2, '0');
+    setStatus(el, label + ' (' + m + ':' + s + ')');
+    if (left <= 0 && id) {
+      clearInterval(id); id = 0; waitCountdown = null;
+      if (onExpire) onExpire();
+    }
+  };
+  id = setInterval(tick, 1000);
+  tick();
+  waitCountdown = () => { if (id) clearInterval(id); id = 0; waitCountdown = null; };
+}
+
+function stopWaitCountdown() {
+  if (waitCountdown) waitCountdown();
+}
+
+/**
+ * Esegue `fn` quando si ABBANDONA la schermata indicata.
+ * Serve a chiudere le PeerConnection lasciate in attesa: se restano aperte, lo
+ * squillo dei contatti salvati viene ignorato (activeConn.pc esiste ancora) e
+ * l'utente deve ricaricare la pagina per ricevere una nuova chiamata.
+ */
+function onLeaveScreen(screenId, fn) {
+  const screen = $(screenId);
+  if (!screen) return;
+  const obs = new MutationObserver(() => {
+    if (!screen.classList.contains('active')) { obs.disconnect(); fn(); }
+  });
+  obs.observe(screen, { attributes: true, attributeFilter: ['class'] });
+}
+
+/**
+ * Rende VISIBILE l'avanzamento del collegamento ICE.
+ * Bug storico: chi si collegava restava sulla schermata del codice senza alcun
+ * feedback. Qui ogni cambio di stato ICE finisce sull'elemento di stato della
+ * schermata attualmente visibile, così si capisce se sta andando o è bloccato.
+ */
+function watchIce(pc, done) {
+  const keys = {
+    checking: 'ice.checking',
+    connected: 'ice.open',
+    completed: 'ice.open',
+    disconnected: 'ice.disconnected',
+    failed: 'ice.failed',
+    closed: 'ice.closed',
+  };
+  const onChange = () => {
+    if (done()) return;
+    const key = keys[pc.iceConnectionState];
+    if (key) { stopWaitCountdown(); setStatus(visibleStatus(), t(key)); }
+  };
+  pc.addEventListener('iceconnectionstatechange', onChange);
+  return () => pc.removeEventListener('iceconnectionstatechange', onChange);
+}
+
+/* ---------- modalità QR: join ---------- */
+
+$('btn-join').addEventListener('click', () => {
+  teardownConnection(); // chiude eventuale sessione precedente
+  setStatus($('join-status'), '');
+  showScreen('screen-join');
+  startJoinCamera();
+});
+
+$('tab-scan').addEventListener('click', () => switchTab('scan'));
+$('tab-paste').addEventListener('click', () => switchTab('paste'));
+
+function switchTab(which) {
+  $('tab-scan').classList.toggle('active', which === 'scan');
+  $('tab-paste').classList.toggle('active', which === 'paste');
+  $('pane-scan').classList.toggle('active', which === 'scan');
+  $('pane-paste').classList.toggle('active', which === 'paste');
+}
+
+async function startJoinCamera() {
+  const ok = await openCamera($('camera-preview'), $('camera-error'),
+    () => $('screen-join').classList.contains('active'));
+  $('btn-camera-retry').hidden = ok;
+  if (!ok) switchTab('paste');   // via d'uscita immediata: mai una schermata muta
+}
+
+$('btn-camera-retry').addEventListener('click', startJoinCamera);
+
+/*
+ * Scansione continua: UN solo loop per la vita della pagina, che non analizza
+ * nulla se la scheda "Scansiona QR" non è attiva (privacy + batteria).
+ * BarcodeDetector quando esiste, altrimenti jsQR vendored: iOS e Firefox
+ * leggono davvero i QR invece di restare con lo schermo nero.
+ */
+startScanLoop(
+  $('camera-preview'),
+  (text) => {
+    const code = extractCode(text, INVITE_PREFIX);   // solo inviti: UC2A è per l'host
+    if (code) acceptInvite(code);
+  },
+  () => $('screen-join').classList.contains('active')
+    && $('pane-scan').classList.contains('active'),
+);
+
+$('btn-accept-invite').addEventListener('click', async () => {
+  const invite = $('input-invite').value.trim();
+  if (invite) await acceptInvite(invite);
+});
+
+/*
+ * Chi si collega: legge l'invito UC2I., verifica l'identità, produce la
+ * risposta UC2A. e la mostra come UN SOLO QR (riusando la schermata "Invita").
+ *
+ * BUG STORICO CORRETTO (telefono bloccato sul codice): qui sopravvivevano
+ * `fragment()` e i prefissi UC1R del formato vecchio, quindi la funzione moriva
+ * con ReferenceError PRIMA di cambiare schermata e l'errore finiva su
+ * #join-status di una schermata già nascosta: silenzio totale per l'utente.
+ * Ora nessun codice morto, errori su visibleStatus() + toast, e guardia
+ * anti-doppio-avvio (il loop di scansione può leggere lo stesso QR due volte).
+ */
+async function acceptInvite(inviteText) {
+  if (accepting) return;
+  accepting = true;
+  const attempt = ++flowSeq;
+  setStatus($('join-status'), t('join.verifying'));
+  try {
+    const conn = await joinConnection(identity, inviteText, { useStun: useStun(), iceServers: getCustomIceServers() });
+    if (attempt !== flowSeq || !$('screen-join').classList.contains('active')) {
+      conn.cancel();
+      return;
+    }
+    activeConn = { pc: conn.pc, pending: conn };
+    stopCamera($('camera-preview'));
+
+    showScreen('screen-host');
+    $('host-step-title').textContent = t('join.sendRespTitle');
+    $('host-step-text').textContent = t('join.sendRespText');
+    $('host-answer').hidden = true;
+    $('host-code-text').value = conn.answerInvite;
+    drawQr($('qr-host'), conn.answerInvite);
+    showWaitCountdown('host-status', 20 * 60 * 1000, t('join.waitPaste'));
+    watchIce(conn.pc, () => Boolean(activeConn?.session));
+    onLeaveScreen('screen-host', () => { if (attempt === flowSeq && !activeConn?.session) teardownConnection(); });
+    accepting = false;
+
+    $('btn-copy-invite').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(conn.answerInvite);
+        toast(t('host.respCopied'));
+      } catch {
+        toast(t('host.copyFail'));
+      }
+    };
+    $('btn-share-invite').onclick = async () => {
+      if (navigator.share) {
+        try { await navigator.share({ title: t('host.shareRespTitle'), text: conn.answerInvite }); }
+        catch { /* condivisione annullata */ }
+      } else {
+        try {
+          await navigator.clipboard.writeText(conn.answerInvite);
+          toast(t('host.shareRespFallback'));
+        } catch {
+          toast(t('host.shareUnsupported'));
+        }
+      }
+    };
+
+    const ready = await conn.waitReady();
+    if (attempt !== flowSeq) return;
+    finishConnection(ready);
+  } catch (err) {
+    if (attempt !== flowSeq) return;
+    reportFailure(t('join.failed', { err: errMsg(err) }));
+    teardownConnection();
+  } finally {
+    if (attempt === flowSeq) accepting = false;
+  }
+}
+/* ---------- connessione stabilita ---------- */
+
+/**
+ * Apre la chat dopo l'handshake.
+ * Se l'impronta negoziata è già tra i contatti salvati, il contatto è
+ * riconosciuto automaticamente (scudo verde): nessuna verifica a voce.
+ * Altrimenti è un contatto nuovo, da salvare dal menu ⋮ per richiamarlo senza QR.
+ */
+function finishConnection(ready) {
+  const { session, channel, peerFingerprint, peerPubKey, peerEcdhPubHex } = ready;
+  const known = loadContacts().find((c) => c.fingerprint === peerFingerprint);
+  const peerAlias = known ? known.alias : ready.peerAlias;
+  const peerPkHex = typeof peerPubKey === 'string' ? peerPubKey : (peerPubKey instanceof Uint8Array ? toHex(peerPubKey) : null);
+  ++flowSeq;
+  accepting = false;
+  chatTtlSec = 0;
+  incomingFiles.clear();
+  if ($('menu-ttl')) $('menu-ttl').textContent = t('chat.ttlMenu', { val: t('menu.cancel') === 'Cancel' ? 'Off' : 'Off' });
+  activeConn = {
+    ...(activeConn || {}),
+    pending: null,
+    channel, session, peerAlias, peerFingerprint, peerPubKey: peerPkHex, peerEcdhPubHex,
+  };
+
+  if (callTransport) { callTransport.close(); callTransport = null; }
+  stopWaitCountdown();
+  hideCallBanner();
+  stopAllCameras();
+
+  $('chat-peer-name').textContent = peerAlias;
+  $('chat-log').textContent = '';
+  $('chat-warn').hidden = true;
+  showScreen('screen-chat');
+  addSystemMsg(t('chat.opened', { alias: peerAlias }));
+
+  $('input-message').disabled = false;
+  $('btn-send').disabled = false;
+  $('btn-attach').disabled = false;
+  channel.addEventListener('message', onChannelMessage);
+  channel.addEventListener('close', () => onPeerGone(channel));
+  const pc = activeConn.pc;
+  pc?.addEventListener?.('connectionstatechange', () => {
+    if (activeConn?.channel !== channel) return;
+    if (pc.connectionState === 'failed' || pc.connectionState === 'closed') onPeerGone(channel);
+    else if (pc.connectionState === 'disconnected') setConnStatus('warn', t('chat.unstable'));
+    else if (pc.connectionState === 'connected') setConnStatus('ok', connLabel());
+  });
+
+  const shield = document.querySelector('.shield');
+  const warn = $('chat-warn');
+  shield.classList.remove('verified');
+
+  if (known) {
+    shield.classList.add('verified');
+    setConnStatus('ok', connLabel());
+    addSystemMsg(t('chat.recognized'));
+    if (ready.peerAlias !== known.alias) {
+      addSystemMsg(t('chat.aliasChanged', { now: ready.peerAlias, saved: known.alias }));
+    }
+    if (known.ecdhPub !== peerEcdhPubHex || (!known.pk && peerPkHex)) {
+      saveContact({
+        alias: known.alias, fingerprint: peerFingerprint,
+        pk: peerPkHex, ecdhPub: peerEcdhPubHex,
+      }, { quiet: true });
+      addSystemMsg(t('chat.updatedCard'));
+    }
+  } else {
+    setConnStatus('ok', connLabel());
+    warn.hidden = false;
+    warn.textContent = t('chat.newWarn');
+    addSystemMsg(t('chat.newSys'));
+  }
+
+  safetyNumber(identity.fingerprint, peerFingerprint).then((sn) => {
+    $('safety-number').textContent = sn;
+  });
+  refreshVerifyState();
+  if (session.isInitiator) startPqHandshake(session).catch(() => {});
+  shareMyWakeCapability(peerFingerprint).catch(() => {});
+}
+
+async function startPqHandshake(session) {
+  if (!session || session.destroyed || session.pqState !== 'pending') return;
+  if (activeConn?.session !== session) return;
+  const { ek, dk } = mlKem768KeyGen();
+  if (activeConn?.session !== session || session.destroyed) { dk.fill(0); return; }
+  session.pqPendingDk = dk;
+  await sendEncryptedPayload(JSON.stringify({ k: 'pq-init', alg: 'ML-KEM-768', ek: toB64(ek) }));
+}
+
+async function shareMyWakeCapability(peerFingerprint) {
+  const cfg = loadPushConfig();
+  if (!cfg.on || !cfg.url || activeConn?.peerFingerprint !== peerFingerprint) return;
+  const known = loadContacts().find((c) => c.fingerprint === peerFingerprint);
+  if (known?.wakeCapHash) return;
+  let sub = null;
+  try {
+    const reg = navigator.serviceWorker
+      ? await Promise.race([navigator.serviceWorker.ready, new Promise((r) => setTimeout(() => r(null), 2000))])
+      : null;
+    sub = await reg?.pushManager?.getSubscription?.();
+  } catch { /* niente SW/push */ }
+  if (!sub || activeConn?.peerFingerprint !== peerFingerprint) return;
+
+  const subObj = sub.toJSON ? sub.toJSON() : sub;
+  const info = await probePush(cfg.url).catch(() => ({}));
+  const powBits = Number.isInteger(info.powBits) ? info.powBits : 0;
+  const cap = await registerCapability({ url: cfg.url, adminSecret: cfg.adminSecret, subscription: subObj });
+  if (activeConn?.peerFingerprint !== peerFingerprint) return;
+
+  activeConn.myWakeCapHash = cap.hash;
+  if (known) {
+    saveContact({
+      alias: known.alias,
+      fingerprint: known.fingerprint,
+      pk: known.pk,
+      ecdhPub: known.ecdhPub,
+      wakeCapHash: cap.hash,
+    }, { quiet: true });
+  }
+  await sendEncryptedPayload(JSON.stringify({ k: 'wake', url: cap.wakeUrl, token: cap.token, powBits }));
+}
+
+/** Etichetta dello stato: "verificato" solo se il numero è stato confrontato davvero. */
+function connLabel() {
+  const pq = activeConn?.session?.pqState === 'active' ? ' · PQ' : '';
+  const c = loadContacts().find((x) => x.fingerprint === activeConn?.peerFingerprint);
+  if (c?.verified) return t('chat.labelVerified') + pq;
+  if (c) return t('chat.labelKnown') + pq;
+  return t('chat.labelAnon') + pq;
+}
+
+function refreshVerifyState() {
+  const c = loadContacts().find((x) => x.fingerprint === activeConn?.peerFingerprint);
+  $('verify-state').textContent = c?.verified ? t('verify.done') : t('verify.pending');
+}
+
+function onPeerGone(channel) {
+  if (!activeConn || activeConn.channel !== channel || activeConn.gone) return;
+  activeConn.gone = true;
+  setConnStatus('off', t('chat.disconnectedStatus'));
+  addSystemMsg(t('chat.peerGone'));
+  $('input-message').disabled = true;
+  $('btn-send').disabled = true;
+  $('btn-attach').disabled = true;
+  try { channel.close(); } catch { /* già chiuso */ }
+  restartRinging();
+}
+
+function setConnStatus(kind, text) {
+  const statusEl = $('chat-peer-status');
+  const dot = statusEl.querySelector('.dot');
+  dot.className = 'dot dot-' + (kind === 'ok' ? 'ok' : kind === 'warn' ? 'warn' : 'off');
+  const label = statusEl.querySelector('span:not(.dot)');
+  if (label) label.textContent = text;
+  else if (statusEl.childNodes[1]) statusEl.childNodes[1].textContent = ' ' + text;
+}
+
+function addSystemMsg(text) {
+  const div = document.createElement('div');
+  div.className = 'msg system';
+  div.textContent = text;
+  $('chat-log').appendChild(div);
+  $('chat-log').scrollTop = $('chat-log').scrollHeight;
+}
+
+function addChatMsg(text, outgoing, { ttlSec = 0 } = {}) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + (outgoing ? 'out' : 'in');
+  div.textContent = text; // SEMPRE textContent: mai innerHTML
+  const meta = document.createElement('span');
+  meta.className = 'meta';
+  meta.textContent = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
+    + (ttlSec > 0 ? ' · ⏱' + ttlSec + 's' : '');
+  div.appendChild(meta);
+  $('chat-log').appendChild(div);
+  $('chat-log').scrollTop = $('chat-log').scrollHeight;
+  if (ttlSec > 0) setTimeout(() => { try { div.remove(); } catch {} }, ttlSec * 1000);
+}
+
+function addFileMsg({ name, mime, bytes }, outgoing, { ttlSec = 0 } = {}) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + (outgoing ? 'out' : 'in');
+  const label = document.createElement('div');
+  label.textContent = name;
+  div.appendChild(label);
+  const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime || 'application/octet-stream' }));
+  if (mime?.startsWith('image/')) {
+    const img = document.createElement('img');
+    img.className = 'msg-file-img';
+    img.alt = name;
+    img.src = blobUrl;
+    div.appendChild(img);
+  } else {
+    const a = document.createElement('a');
+    a.className = 'msg-file-link';
+    a.href = blobUrl;
+    a.download = String(name || 'file').replace(/[\\/:*?"<>|]/g, '_');
+    a.textContent = t('chat.download', { kb: Math.max(1, Math.round(bytes.length / 1024)) });
+    div.appendChild(a);
+  }
+  const meta = document.createElement('span');
+  meta.className = 'meta';
+  meta.textContent = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
+    + (ttlSec > 0 ? ' · ⏱' + ttlSec + 's' : '');
+  div.appendChild(meta);
+  $('chat-log').appendChild(div);
+  $('chat-log').scrollTop = $('chat-log').scrollHeight;
+  if (ttlSec > 0) setTimeout(() => { try { URL.revokeObjectURL(blobUrl); div.remove(); } catch {} }, ttlSec * 1000);
+}
+
+/* ---------- invio/ricezione ---------- */
+
+async function sendEncryptedPayload(payloadText) {
+  if (!activeConn?.channel || !activeConn?.session || activeConn.gone || activeConn.channel.readyState !== 'open') {
+    throw new Error(t('chat.peerGoneSend'));
+  }
+  const frame = await encryptMessage(activeConn.session, payloadText);
+  const out = { t: 'msg', n: frame.n, ct: toB64(frame.ct) };
+  if (frame.dh) out.dh = frame.dh;
+  if (typeof frame.pn === 'number') out.pn = frame.pn;
+  activeConn.channel.send(JSON.stringify(out));
+}
+
+$('form-compose').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const text = $('input-message').value.trim();
+  if (!text || !activeConn?.channel || !activeConn?.session) return;
+  if (activeConn.gone || activeConn.channel.readyState !== 'open') {
+    toast(t('chat.peerGoneSend'));
+    return;
+  }
+  // M-5: svuota PRIMA dell'await per evitare doppi invii o perdita del testo seguente
+  $('input-message').value = '';
+  const ttl = chatTtlSec;
+  try {
+    await sendEncryptedPayload(JSON.stringify({ k: 'm', text, ttl }));
+    addChatMsg(text, true, { ttlSec: ttl });
+  } catch (err) {
+    if (!$('input-message').value) $('input-message').value = text;
+    toast(t('chat.sendFailed', { err: errMsg(err) }));
+  }
+});
+
+$('btn-attach').addEventListener('click', () => {
+  if (!activeConn?.channel || activeConn.gone || activeConn.channel.readyState !== 'open') return;
+  $('input-file').click();
+});
+
+$('input-file').addEventListener('change', async () => {
+  const file = $('input-file').files?.[0];
+  $('input-file').value = '';
+  if (!file || !activeConn?.session) return;
+  try {
+    const prep = await prepareOutboundFile(file);
+    const id = toHex(crypto.getRandomValues(new Uint8Array(8)));
+    const chunks = chunkBytes(prep.bytes);
+    await sendEncryptedPayload(JSON.stringify({
+      k: 'file-start', id, name: prep.name, mime: prep.mime, total: prep.bytes.length, count: chunks.length,
+    }));
+    for (let i = 0; i < chunks.length; i++) {
+      await sendEncryptedPayload(JSON.stringify({ k: 'file-chunk', id, i, d: toB64(chunks[i]) }));
+    }
+    await sendEncryptedPayload(JSON.stringify({ k: 'file-end', id, ttl: chatTtlSec }));
+    addFileMsg(prep, true, { ttlSec: chatTtlSec });
+  } catch (err) {
+    toast(t('chat.fileFailed', { err: errMsg(err) }), 5000);
+  }
+});
+
+async function handleDecryptedMessage(pt, channel) {
+  let msg = null;
+  if (pt.startsWith('{')) {
+    try { msg = JSON.parse(pt); } catch { msg = null; }
+  }
+  if (msg && typeof msg.k === 'string') {
+    if (msg.k === 'bye') { onPeerGone(channel); return; }
+    if (msg.k === 'pq-init' && msg.alg === 'ML-KEM-768' && typeof msg.ek === 'string') {
+      const session = activeConn?.session;
+      if (!session || session.isInitiator || session.pqState !== 'pending') return;
+      try {
+        const ek = fromB64(msg.ek);
+        if (ek.length !== ML_KEM_768_EK_BYTES) return;
+        const { ct, ss } = mlKem768Encaps(ek);
+        await sendEncryptedPayload(JSON.stringify({ k: 'pq-resp', alg: 'ML-KEM-768', ct: toB64(ct) }));
+        await mixPqSecret(session, ss);
+        if (activeConn?.session === session) {
+          setConnStatus('ok', connLabel());
+          addSystemMsg(t('chat.pqActive'));
+        }
+      } catch (err) {
+        console.warn('PQ init:', err?.message || err);
+      }
+      return;
+    }
+    if (msg.k === 'pq-resp' && msg.alg === 'ML-KEM-768' && typeof msg.ct === 'string') {
+      const session = activeConn?.session;
+      if (!session || !session.isInitiator || session.pqState !== 'pending' || !session.pqPendingDk) return;
+      try {
+        const ct = fromB64(msg.ct);
+        if (ct.length !== ML_KEM_768_CT_BYTES) return;
+        const ss = mlKem768Decaps(session.pqPendingDk, ct);
+        session.pqPendingDk.fill(0);
+        session.pqPendingDk = null;
+        await mixPqSecret(session, ss);
+        await sendEncryptedPayload(JSON.stringify({ k: 'pq-ack' }));
+        if (activeConn?.session === session) {
+          setConnStatus('ok', connLabel());
+          addSystemMsg(t('chat.pqActive'));
+        }
+      } catch (err) {
+        console.warn('PQ resp:', err?.message || err);
+      }
+      return;
+    }
+    if (msg.k === 'pq-ack') {
+      return;
+    }
+    if (msg.k === 'ttl' && Number.isFinite(msg.sec)) {
+      chatTtlSec = Math.max(0, Math.min(86400, msg.sec));
+      if ($('menu-ttl')) $('menu-ttl').textContent = t('chat.ttlMenu', { val: chatTtlSec ? chatTtlSec + 's' : 'Off' });
+      addSystemMsg(chatTtlSec ? t('chat.ttlSet', { sec: chatTtlSec }) : t('chat.ttlOff'));
+      return;
+    }
+    if (msg.k === 'm' && typeof msg.text === 'string') {
+      const ttl = Number.isFinite(msg.ttl) ? Math.max(0, msg.ttl) : chatTtlSec;
+      addChatMsg(msg.text, false, { ttlSec: ttl });
+      return;
+    }
+    if (msg.k === 'wake' && typeof msg.url === 'string' && typeof msg.token === 'string'
+        && /^[A-Za-z0-9_-]{16,128}$/.test(msg.token)) {
+      try {
+        const wake = {
+          url: pushBase(msg.url),
+          token: msg.token,
+          powBits: Number.isInteger(msg.powBits) ? Math.max(0, Math.min(20, msg.powBits)) : 0,
+        };
+        activeConn.peerWake = wake;
+        const known = loadContacts().find((c) => c.fingerprint === activeConn?.peerFingerprint);
+        if (known) {
+          saveContact({
+            alias: known.alias,
+            fingerprint: known.fingerprint,
+            pk: known.pk,
+            ecdhPub: known.ecdhPub,
+            wake,
+          }, { quiet: true });
+        }
+      } catch { /* URL non valido */ }
+      return;
+    }
+    if (msg.k === 'file-start' && typeof msg.id === 'string' && Number.isInteger(msg.total)
+        && msg.total > 0 && msg.total <= MAX_FILE_BYTES && Number.isInteger(msg.count) && msg.count > 0) {
+      incomingFiles.set(msg.id, {
+        name: String(msg.name || 'allegato'),
+        mime: String(msg.mime || 'application/octet-stream'),
+        total: msg.total,
+        count: msg.count,
+        chunks: [],
+        got: 0,
+      });
+      return;
+    }
+    if (msg.k === 'file-chunk' && typeof msg.id === 'string' && typeof msg.d === 'string') {
+      const rec = incomingFiles.get(msg.id);
+      if (!rec) return;
+      const chunk = fromB64(msg.d);
+      if (rec.got + chunk.length > rec.total) { incomingFiles.delete(msg.id); return; }
+      rec.chunks.push(chunk);
+      rec.got += chunk.length;
+      return;
+    }
+    if (msg.k === 'file-end' && typeof msg.id === 'string') {
+      const rec = incomingFiles.get(msg.id);
+      incomingFiles.delete(msg.id);
+      if (!rec || rec.got !== rec.total) return;
+      const bytes = reassembleChunks(rec.chunks, rec.total);
+      const ttl = Number.isFinite(msg.ttl) ? Math.max(0, msg.ttl) : chatTtlSec;
+      addFileMsg({ name: rec.name, mime: rec.mime, bytes }, false, { ttlSec: ttl });
+      return;
+    }
+  }
+  addChatMsg(pt, false, { ttlSec: chatTtlSec });
+}
+
+function onChannelMessage(ev) {
+  if (!activeConn?.session) return;
+  const channel = ev.target;
+  let data;
+  try { data = JSON.parse(ev.data); } catch { return; }
+  // C-5: il controllo `bye` in chiaro NON è più accettato: viaggia solo dentro AES-GCM
+  if (data?.t !== 'msg' || typeof data.n !== 'number' || typeof data.ct !== 'string') return;
+  let ct;
+  try { ct = fromB64(data.ct); } catch { addSystemMsg(t('chat.tamperMsg')); return; }
+  const session = activeConn.session;
+  decryptMessage(session, { n: data.n, ct, dh: data.dh, pn: data.pn })
+    .then((pt) => { if (activeConn?.session === session) handleDecryptedMessage(pt, channel); })
+    .catch((err) => {
+      if (activeConn?.session !== session) return;
+      if (/troppi frame manomessi/i.test(err?.message || '')) {
+        addSystemMsg(t('chat.tamperStop'));
+        onPeerGone(channel);
+      } else {
+        addSystemMsg(t('chat.tamperMsg'));
+      }
+    });
+}
+
+function toB64(bytes) {
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+function fromB64(s) {
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/* ---------- navigazione ---------- */
+
+document.querySelectorAll('.btn-back').forEach((b) => {
+  b.addEventListener('click', () => {
+    const target = b.dataset.target;
+    if (target === 'screen-chat' && !activeConn?.channel) {
+      toast(t('chat.noneActive'));
+      return;
+    }
+    showScreen(target);
+  });
+});
+
+async function closeActiveChatAndLeave() {
+  if (activeConn?.channel && !activeConn.gone && activeConn.channel.readyState === 'open') {
+    try {
+      await sendEncryptedPayload(JSON.stringify({ k: 'bye' }));
+      await new Promise((r) => setTimeout(r, 30));
+    } catch { /* best effort */ }
+  }
+  if (activeConn?.channel) { try { activeConn.channel.close(); } catch {} }
+  teardownConnection();
+  restartRinging();
+  showScreen('screen-home');
+}
+
+$('btn-chat-back').addEventListener('click', () => { closeActiveChatAndLeave(); });
+
+$('btn-settings').addEventListener('click', () => {
+  $('settings-alias').textContent = identity.alias;
+  $('settings-fingerprint').textContent = identity.fingerprint;
+  $('settings-ecdh').textContent = toHex(identity.ecdhPubRaw);
+  $('select-transport').value = getTransportMode();
+  $('input-relay-url').value = localStorage.getItem(RELAY_KEY) || '';
+  $('input-ice-servers').value = localStorage.getItem(ICE_KEY) || '';
+  $('toggle-ring').checked = ringEnabled();
+  refreshNotifyState();
+  refreshPushUI();
+  refreshLockUI();
+  probeRelay($('input-relay-url').value.trim());
+  computeAppIntegrity().then((h) => {
+    $('settings-integrity').textContent = h ? t('settings.integrity', { h }) : t('settings.integrityOffline');
+  });
+  showScreen('screen-settings');
+});
+
+$('select-transport').addEventListener('change', () => {
+  localStorage.setItem(TRANSPORT_KEY, $('select-transport').value);
+  refreshModePill();
+  restartRinging();
+});
+
+$('input-ice-servers').addEventListener('change', () => {
+  const raw = $('input-ice-servers').value.trim();
+  if (!raw) { localStorage.removeItem(ICE_KEY); toast(t('settings.iceCleared')); return; }
+  localStorage.setItem(ICE_KEY, raw);
+  if (!getCustomIceServers()) {
+    localStorage.removeItem(ICE_KEY);
+    toast(t('settings.iceBad'), 5000);
+  } else {
+    toast(t('settings.iceSaved'));
+  }
+});
+
+$('input-relay-url').addEventListener('change', async () => {
+  const raw = $('input-relay-url').value.trim();
+  if (raw && !normalizeRelayUrl(raw)) {
+    await probeRelay(raw);
+    $('input-relay-url').value = localStorage.getItem(RELAY_KEY) || '';
+    toast(t('settings.relayBadToast'), 6000);
+    return;
+  }
+  localStorage.setItem(RELAY_KEY, raw);
+  refreshModePill();
+  await probeRelay(raw);
+  restartRinging();
+});
+
+/* ---------- menu chat ---------- */
+
+function openMenu() {
+  $('menu-sheet').hidden = false;
+  $('menu-backdrop').hidden = false;
+}
+function closeMenu() {
+  $('menu-sheet').hidden = true;
+  $('menu-backdrop').hidden = true;
+}
+
+$('btn-chat-menu').addEventListener('click', openMenu);
+$('menu-cancel').addEventListener('click', closeMenu);
+$('menu-backdrop').addEventListener('click', closeMenu);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('menu-sheet').hidden) closeMenu();
+});
+
+$('menu-verify').addEventListener('click', () => {
+  closeMenu();
+  showScreen('screen-verify');
+});
+$('btn-verify').addEventListener('click', () => showScreen('screen-verify'));
+$('btn-verify-confirm').addEventListener('click', () => {
+  if (!activeConn?.peerFingerprint) { showScreen('screen-home'); return; }
+  const list = loadContacts();
+  const c = list.find((x) => x.fingerprint === activeConn.peerFingerprint);
+  if (c) {
+    c.verified = true;
+    saveContacts(list);
+    toast(t('verify.savedToast'));
+  } else {
+    toast(t('verify.tempToast'), 5000);
+  }
+  document.querySelector('.shield').classList.add('verified');
+  $('chat-warn').hidden = true;
+  setConnStatus('ok', connLabel());
+  refreshVerifyState();
+  showScreen('screen-chat');
+});
+$('menu-ttl').addEventListener('click', async () => {
+  closeMenu();
+  const steps = [0, 30, 300, 3600];
+  const next = steps[(steps.indexOf(chatTtlSec) + 1) % steps.length];
+  chatTtlSec = next;
+  $('menu-ttl').textContent = t('chat.ttlMenu', { val: next ? next + 's' : 'Off' });
+  addSystemMsg(next ? t('chat.ttlSet', { sec: next }) : t('chat.ttlOff'));
+  try { await sendEncryptedPayload(JSON.stringify({ k: 'ttl', sec: next })); } catch {}
+});
+$('menu-disconnect').addEventListener('click', async () => {
+  closeMenu();
+  if (!(await confirmModal(t('chat.closeConfirm'), { danger: true }))) return;
+  await closeActiveChatAndLeave();
+});
+$('menu-wipe-chat').addEventListener('click', () => {
+  closeMenu();
+  $('chat-log').textContent = '';
+  addSystemMsg(t('chat.wiped'));
+});
+
+/* ---------- contatti salvati ---------- */
+function loadContacts() {
+  if (!isLockEnabled()) {
+    try {
+      contactsCache = normalizeContactsList(JSON.parse(localStorage.getItem(CONTACTS_KEY) || '[]'));
+      return contactsCache;
+    } catch { return []; }
+  }
+  return contactsCache;
+}
+function saveContacts(list) {
+  contactsCache = normalizeContactsList(list);
+  saveVaultContacts(contactsCache).catch(() => {});
+}
+function saveContact({ alias, fingerprint, pk, ecdhPub, wake, wakeCapHash }, { quiet = false } = {}) {
+  if (!alias || !fingerprint) return;
+  const list = loadContacts();
+  const prev = list.find((x) => x.fingerprint === fingerprint) || {};
+  const pkHex = typeof pk === 'string' ? pk : (pk instanceof Uint8Array ? toHex(pk) : null);
+  const newEcdh = ecdhPub || prev.ecdhPub || null;
+  const filtered = list.filter((x) => x.fingerprint !== fingerprint);
+  filtered.unshift({
+    alias,
+    fingerprint,
+    pk: pkHex || prev.pk || null,
+    ecdhPub: newEcdh,
+    wake: wake ?? prev.wake,
+    wakeCapHash: wakeCapHash ?? prev.wakeCapHash,
+    verified: prev.verified === true,
+    savedAt: prev.savedAt || Date.now(),
+  });
+  saveContacts(filtered);
+  if (!quiet) toast(t('contacts.saved'));
+  if (!prev.fingerprint || prev.ecdhPub !== newEcdh) {
+    restartRinging();
+    syncPush();
+  }
+}
+function renderContacts() {
+  const list = loadContacts();
+  const empty = $('contacts-empty');
+  const ul = $('contacts-list');
+  const hint = $('contacts-hint');
+  ul.textContent = '';
+  if (!list.length) {
+    empty.hidden = false;
+    if (hint) hint.hidden = true;
+    return;
+  }
+  empty.hidden = true;
+  if (hint) {
+    hint.hidden = false;
+    hint.textContent = t('contacts.hint');
+  }
+  for (const c of list) {
+    const li = document.createElement('li');
+    li.className = 'contact-item';
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = c.alias + (c.verified ? ' ✓' : '');
+    if (c.verified) name.title = t('contacts.verifiedBadge');
+    const fp = document.createElement('div');
+    fp.className = 'fp';
+    fp.textContent = t('home.fpLabel', { fp: c.fingerprint.slice(0, 16) + '…' + c.fingerprint.slice(-16) });
+    const actions = document.createElement('div');
+    actions.className = 'contact-actions';
+    const canCall = Boolean(c.ecdhPub);
+    const open = document.createElement('button');
+    open.className = 'btn btn-primary contact-connect';
+    open.textContent = canCall ? t('contacts.connectQr') : t('contacts.connect');
+    open.title = canCall ? t('contacts.connectTitle') : t('contacts.connectNoKeyTitle');
+    open.disabled = !canCall;
+    open.onclick = () => startCall(c);
+    const del = document.createElement('button');
+    del.className = 'btn btn-ghost';
+    del.textContent = t('contacts.remove');
+    del.title = t('contacts.removeTitle');
+    del.onclick = () => {
+      const l = loadContacts().filter((x) => x.fingerprint !== c.fingerprint);
+      saveContacts(l);
+      unregisterContactPush({ identity, contact: c }).catch(() => {});
+      if (c.wakeCapHash) {
+        const cfg = loadPushConfig();
+        if (cfg.url) revokeCapability({ url: cfg.url, adminSecret: cfg.adminSecret, hash: c.wakeCapHash }).catch(() => {});
+      }
+      syncPush();
+      ul.removeChild(li);
+      if (!loadContacts().length) {
+        empty.hidden = false;
+        if (hint) hint.hidden = true;
+      }
+      restartRinging();
+    };
+    actions.append(open, del);
+    li.append(name, fp, actions);
+    ul.appendChild(li);
+  }
+}
+$('btn-contacts').addEventListener('click', () => { renderContacts(); showScreen('screen-contacts'); });
+$('menu-save-contact').addEventListener('click', () => {
+  if (!activeConn?.peerAlias) return toast(t('contacts.noneActive'));
+  closeMenu();
+  saveContact({
+    alias: activeConn.peerAlias,
+    fingerprint: activeConn.peerFingerprint,
+    pk: activeConn.peerPubKey,
+    ecdhPub: activeConn.peerEcdhPubHex,
+    wake: activeConn.peerWake,
+    wakeCapHash: activeConn.myWakeCapHash,
+  });
+});
+
+/* ---------- relay rendezvous (opzionale, per i contatti salvati) ---------- */
+
+const RELAY_KEY = 'urielchat-relay-v1';
+
+/** URL del relay normalizzato, oppure '' se assente/non-HTTPS/WSS. */
+function getRelayUrl() {
+  return normalizeRelayUrl(localStorage.getItem(RELAY_KEY) || '');
+}
+
+function normalizeRelayUrl(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' && u.protocol !== 'wss:') return '';
+    return u.origin + u.pathname.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+async function probeRelay(raw) {
+  const el = $('relay-state');
+  if (!raw) {
+    const m = getTransportMode();
+    el.textContent = m === 'nostr' ? t('settings.relayStateNostr') : t('settings.relayStateBus');
+    return;
+  }
+  let url;
+  try { url = new URL(raw); } catch { el.textContent = t('settings.relayBadUrl'); return; }
+  if (url.protocol !== 'https:' && url.protocol !== 'wss:') {
+    el.textContent = t('settings.relayNeedHttps');
+    return;
+  }
+  el.textContent = t('settings.relayChecking');
+  try {
+    const httpBase = url.origin.replace(/^wss:/i, 'https:') + url.pathname.replace(/\/+$/, '');
+    const client = new RendezvousClient(httpBase);
+    await client.createRoom();
+    el.textContent = t('settings.relayOk');
+  } catch (err) {
+    el.textContent = t('settings.relayFail', { err: errMsg(err) });
+  }
+}
+
+/* ---------- chiamata di un contatto salvato ---------- */
+
+async function startCall(contact) {
+  if (!contact?.ecdhPub) {
+    toast(t('call.needQr'), 7000);
+    return;
+  }
+  teardownConnection();
+  hideCallBanner();
+  if (callTransport) { try { callTransport.close(); } catch { /* già chiuso */ } callTransport = null; }
+  const attempt = ++flowSeq;
+
+  $('call-peer-name').textContent = contact.alias;
+  setStatus($('call-status'), t('call.prep'));
+  showScreen('screen-call');
+  wakeContactBestEffort(contact);
+
+  const transport = createRendezvousTransport(getRelayUrl(), { mode: getTransportMode() });
+  callTransport = transport;
+
+  try {
+    setStatus($('call-status'), t('call.connecting'));
+    await transport.ready();
+
+    const ready = await reachContact({
+      transport,
+      identity,
+      contact,
+      useStun: useStun(),
+      iceServers: getCustomIceServers(),
+      timeoutMs: CALL_TIMEOUT_MS,
+      onPc: (pc) => { if (callTransport === transport) activeConn = { ...(activeConn || {}), pc }; },
+      shouldAbort: () => callTransport !== transport,
+      registerRepublish: (fn) => { if (callTransport === transport) callKick = fn; },
+      onStatus: (s) => {
+        if (callTransport === transport) {
+          setStatus($('call-status'), t('call.waiting', { alias: contact.alias, s }));
+        }
+      },
+    });
+
+    if (callTransport !== transport) return;
+    if (ready.peerFingerprint !== contact.fingerprint) {
+      throw new Error(t('call.mismatch', { alias: ready.peerAlias }));
+    }
+    finishConnection(ready);
+  } catch (err) {
+    if (callTransport === transport) {
+      const msg = errMsg(err);
+      const hint = /timeout|connessione|broker|raggiungono/i.test(msg) && !useStun()
+        ? t('call.stunHint')
+        : '';
+      setStatus($('call-status'), '✗ ' + msg + hint);
+      toast(msg + hint, 8000);
+    }
+    if (attempt === flowSeq) teardownConnection();
+  } finally {
+    try { transport.close(); } catch { /* già chiuso */ }
+    if (callTransport === transport) { callKick = null; callTransport = null; }
+  }
+}
+
+function cancelCall() {
+  if (callTransport) { callTransport.close(); callTransport = null; }
+  callKick = null;
+  teardownConnection();
+  setStatus($('call-status'), '');
+  renderContacts();
+  showScreen('screen-contacts');
+}
+
+$('btn-call-back').addEventListener('click', cancelCall);
+$('btn-call-cancel').addEventListener('click', cancelCall);
+
+/* ---------- squillo dei contatti salvati ---------- */
+
+const RING_KEY = 'urielchat-ring-v1';
+
+function ringEnabled() { return (localStorage.getItem(RING_KEY) || '1') !== '0'; }
+
+async function notifySystem(title, body, tag, data = {}) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+  const options = {
+    body, tag, data,
+    icon: './icons/icon-192.png',
+    badge: './icons/icon-192.png',
+  };
+  try {
+    const reg = navigator.serviceWorker
+      ? await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise((r) => setTimeout(() => r(null), 3000)),
+      ])
+      : null;
+    if (reg?.showNotification) { await reg.showNotification(title, options); return true; }
+    new Notification(title, options);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function showCallBanner(contact) {
+  pendingRingContact = contact;
+  $('call-banner-text').textContent = t('ring.banner', { alias: contact.alias });
+  $('call-banner').hidden = false;
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(hideCallBanner, BANNER_MS);
+  if (document.hidden) {
+    notifySystem('UrielChat — ' + contact.alias, t('ring.notifyBody'),
+      'urielchat-call-' + contact.fingerprint.slice(0, 12), { url: './' });
+  }
+}
+
+function hideCallBanner() {
+  clearTimeout(bannerTimer);
+  $('call-banner').hidden = true;
+  pendingRingContact = null;
+}
+
+function stopRinging() {
+  ++ringSeq;
+  ringStarting = false;
+  if (ringListener) { ringListener.stop(); ringListener = null; }
+  if (ringTransport) { try { ringTransport.close(); } catch { /* già chiuso */ } ringTransport = null; }
+}
+
+function ringHealthy() {
+  if (ringStarting) return true;
+  if (!ringListener || ringListener.size === 0 || !ringTransport) return false;
+  if (typeof ringTransport.aliveClients === 'function') return ringTransport.aliveClients() > 0;
+  if (typeof ringTransport.isHealthy === 'function') return ringTransport.isHealthy();
+  return true;
+}
+
+function repairRinging() {
+  if (!identity || !ringEnabled() || !isVaultUnlocked()) return;
+  if (!loadContacts().some((c) => c.ecdhPub)) return;
+  if (ringHealthy()) return;
+  restartRinging();
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (callKick) { try { callKick(); } catch { /* best effort */ } }
+  repairRinging();
+});
+window.addEventListener('online', () => {
+  if (callKick) { try { callKick(); } catch { /* best effort */ } }
+  repairRinging();
+});
+window.addEventListener('focus', repairRinging);
+
+function startRingWatchdog() {
+  if (ringWatchdog) return;
+  ringWatchdog = setInterval(repairRinging, 15000);
+  if (typeof ringWatchdog?.unref === 'function') ringWatchdog.unref();
+}
+
+/** Avvia (o riavvia) l'ascolto delle chiamate dei contatti salvati (protetto da race M-1). */
+async function startRinging() {
+  stopRinging();
+  const seq = ringSeq;
+  startRingWatchdog();
+  if (!identity || !ringEnabled() || !isVaultUnlocked()) return;
+  const contacts = loadContacts();
+  if (!contacts.some((c) => c.ecdhPub)) return;
+  ringStarting = true;
+  const transport = createRendezvousTransport(getRelayUrl(), { mode: getTransportMode() });
+  const listener = new RingListener({
+    transport,
+    identity,
+    onCall: (contact) => {
+      if (callTransport) return;
+      if (activeConn?.channel && !activeConn.gone && activeConn.channel.readyState === 'open') return;
+      if ((ringIgnoredUntil.get(contact.fingerprint) || 0) > Date.now()) return;
+      const saved = loadContacts().find((c) => c.fingerprint === contact.fingerprint) || contact;
+      showCallBanner(saved);
+    },
+  });
+  ringTransport = transport;
+  ringListener = listener;
+  try {
+    await listener.setContacts(contacts);
+    if (seq !== ringSeq) {
+      listener.stop();
+      try { transport.close(); } catch {}
+    }
+  } finally {
+    if (seq === ringSeq) ringStarting = false;
+  }
+}
+
+function restartRinging() {
+  stopRinging();
+  startRinging().catch(() => { /* rete assente: si riproverà */ });
+}
+
+$('btn-ring-answer').addEventListener('click', () => {
+  const contact = pendingRingContact;
+  hideCallBanner();
+  if (contact) startCall(contact);
+});
+$('btn-ring-ignore').addEventListener('click', () => {
+  if (pendingRingContact) ringIgnoredUntil.set(pendingRingContact.fingerprint, Date.now() + IGNORE_MS);
+  hideCallBanner();
+});
+
+async function refreshNotifyState() {
+  const el = $('notify-state');
+  if (!('Notification' in window)) {
+    el.textContent = t('settings.notifyUnsupported');
+    return;
+  }
+  const stato = Notification.permission;
+  if (stato === 'granted') el.textContent = t('settings.notifyGranted');
+  else if (stato === 'denied') el.textContent = t('settings.notifyDenied');
+  else el.textContent = t('settings.notifyDefault');
+}
+
+$('btn-notify-permission').addEventListener('click', async () => {
+  if (!('Notification' in window)) { toast(t('settings.notifyToastNo')); return; }
+  try { await Notification.requestPermission(); } catch { /* negato */ }
+  await refreshNotifyState();
+  if (Notification.permission === 'granted') toast(t('settings.notifyToastOk'));
+});
+
+$('toggle-ring').addEventListener('change', () => {
+  const on = $('toggle-ring').checked;
+  localStorage.setItem(RING_KEY, on ? '1' : '0');
+  if (on) {
+    startRinging().catch(() => toast(t('settings.ringFail'), 5000));
+    toast(t('settings.ringOn'));
+  } else {
+    stopRinging();
+    toast(t('settings.ringOff'));
+  }
+});
+
+/* ---------- App Lock (PIN, Duress & WebAuthn PRF) ---------- */
+
+function refreshLockUI() {
+  const on = isLockEnabled();
+  const bioOn = on && isBiometricEnabled();
+  const bioSup = on && isBiometricSupported();
+  $('btn-lock-clear').hidden = !on;
+  $('btn-lock-bio').hidden = !bioSup && !bioOn;
+  $('btn-lock-bio').textContent = bioOn ? t('settings.lockBioDisable') : t('settings.lockBioEnable');
+  $('btn-lock-setup').textContent = on ? t('settings.lockChange') : t('settings.lockSet');
+  $('lock-state').textContent = on
+    ? (bioOn ? t('settings.lockOnBio') : t('settings.lockOn'))
+    : t('settings.lockOff');
+}
+
+$('btn-lock-setup').addEventListener('click', async () => {
+  const pin = await promptModal(t('lock.pinPrompt'), {
+    title: t('lock.pinModalTitle'), placeholder: t('lock.pinPh'), inputType: 'password',
+  });
+  if (pin === null) return;
+  const duressPin = await promptModal(t('lock.duressPrompt'), {
+    title: t('lock.duressTitle'), placeholder: t('lock.duressPh'), inputType: 'password',
+  });
+  try {
+    await setupLock({ pin, duressPin: duressPin || '' });
+    contactsCache = await loadVaultContacts();
+    refreshLockUI();
+    toast(t('lock.pinOk'));
+  } catch (err) {
+    toast(t('lock.pinErr', { err: errMsg(err) }), 5000);
+  }
+});
+
+$('btn-lock-bio').addEventListener('click', async () => {
+  if (isBiometricEnabled()) {
+    if (!(await confirmModal(t('lock.bioDisableConfirm')))) return;
+    disableBiometricLock();
+    refreshLockUI();
+    toast(t('lock.bioOffToast'));
+    return;
+  }
+  const pin = await promptModal(t('lock.bioPinPrompt'), {
+    title: t('lock.bioTitle'), placeholder: t('lock.bioCurPh'), inputType: 'password',
+  });
+  if (pin === null) return;
+  try {
+    await enableBiometricLock({ pin, alias: identity?.alias || 'UrielChat' });
+    refreshLockUI();
+    toast(t('lock.bioOkToast'));
+  } catch (err) {
+    toast(t('lock.bioErrToast', { err: errMsg(err) }), 6000);
+  }
+});
+
+$('btn-lock-clear').addEventListener('click', async () => {
+  if (!(await confirmModal(t('lock.clearConfirm')))) return;
+  await clearLock();
+  refreshLockUI();
+  toast(t('lock.clearToast'));
+});
+
+$('btn-unlock-bio').addEventListener('click', async () => {
+  setStatus($('unlock-error'), t('lock.bioChecking'));
+  const res = await unlockWithBiometric();
+  if (res === 'ok') {
+    setStatus($('unlock-error'), '');
+    await enterHome();
+  } else {
+    setStatus($('unlock-error'), t('lock.bioFail'));
+  }
+});
+
+$('form-unlock').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const pin = $('input-unlock-pin').value;
+  $('input-unlock-pin').value = '';
+  const res = await verifyPin(pin);
+  if (res === 'duress') {
+    identity = null;
+    contactsCache = [];
+    showScreen('screen-onboarding');
+    toast(t('lock.duress'));
+    return;
+  }
+  if (res !== 'ok') {
+    setStatus($('unlock-error'), t('lock.badPin'));
+    return;
+  }
+  setStatus($('unlock-error'), '');
+  await enterHome();
+});
+
+/* ---------- notifiche ad app chiusa (opt-in, richiede un server) ---------- */
+
+async function refreshPushUI() {
+  const cfg = loadPushConfig();
+  $('input-push-url').value = cfg.url;
+  $('input-push-vapid').value = cfg.vapid;
+  $('input-push-admin').value = cfg.adminSecret || '';
+  $('toggle-push').checked = cfg.on;
+  if (!pushSupported()) {
+    $('toggle-push').disabled = true;
+    $('push-state').textContent = t('settings.pushUnsupported');
+    return;
+  }
+  if (!cfg.on) {
+    $('push-state').textContent = cfg.url ? t('settings.pushOffCfg') : t('settings.pushOffDef');
+    return;
+  }
+  try {
+    const info = await probePush(cfg.url);
+    $('push-state').textContent = info.persistent ? t('settings.pushOnOk') : t('settings.pushOnVol');
+  } catch (err) {
+    $('push-state').textContent = t('settings.pushOnErr', { err: errMsg(err) });
+  }
+}
+
+async function onPushEndpointChanged(newUrl, newVapid, newAdmin) {
+  const prev = loadPushConfig();
+  if (prev.on) {
+    try { await disablePush({ url: prev.url, adminSecret: prev.adminSecret, identity, contacts: loadContacts() }); } catch {}
+    toast(t('settings.pushEndpointChanged'), 5000);
+  }
+  savePushConfig({ url: newUrl, vapid: newVapid, adminSecret: newAdmin, on: false });
+  await refreshPushUI();
+}
+
+$('input-push-url').addEventListener('change', () => {
+  const cfg = loadPushConfig();
+  onPushEndpointChanged($('input-push-url').value.trim(), cfg.vapid, cfg.adminSecret);
+});
+$('input-push-vapid').addEventListener('change', () => {
+  const cfg = loadPushConfig();
+  onPushEndpointChanged(cfg.url, $('input-push-vapid').value.trim(), cfg.adminSecret);
+});
+$('input-push-admin').addEventListener('change', () => {
+  const cfg = loadPushConfig();
+  savePushConfig({ url: cfg.url, vapid: cfg.vapid, adminSecret: $('input-push-admin').value.trim(), on: cfg.on });
+});
+
+$('toggle-push').addEventListener('change', async () => {
+  const on = $('toggle-push').checked;
+  const url = $('input-push-url').value.trim();
+  const vapid = $('input-push-vapid').value.trim();
+  const adminSecret = $('input-push-admin').value.trim();
+  if (!on) {
+    try { await disablePush({ url, adminSecret, identity, contacts: loadContacts() }); toast(t('settings.pushOffToast')); }
+    catch (err) { toast(t('settings.pushOffErr', { err: errMsg(err) }), 6000); }
+    await refreshPushUI();
+    return;
+  }
+  try {
+    const out = await enablePush({ url, vapid, adminSecret, identity, contacts: loadContacts() });
+    toast(t('settings.pushOnToast', { n: out.contacts }), 5000);
+  } catch (err) {
+    $('toggle-push').checked = false;
+    toast(t('settings.pushOnFail', { err: errMsg(err) }), 8000);
+  }
+  await refreshPushUI();
+});
+
+function syncPush() {
+  const cfg = loadPushConfig();
+  const contacts = loadContacts();
+  if (!cfg.on || !contacts.some((c) => c.ecdhPub)) return;
+  enablePush({ url: cfg.url, vapid: cfg.vapid, adminSecret: cfg.adminSecret, identity, contacts })
+    .catch(() => { /* server irraggiungibile */ });
+}
+
+function wakeContactBestEffort(contact) {
+  const cfg = loadPushConfig();
+  if ((!cfg.on && !contact?.wake?.url) || !contact) return;
+  wakeContact({ identity, contact }).then((esito) => {
+    if (esito === 'expired') console.warn('push: sottoscrizione del contatto scaduta');
+  }).catch(() => { /* mai bloccante */ });
+}
+
+/* ---------- installazione della PWA ---------- */
+
+function isStandalone() {
+  return window.matchMedia?.('(display-mode: standalone)').matches === true
+    || window.matchMedia?.('(display-mode: window-controls-overlay)').matches === true
+    || window.navigator.standalone === true;
+}
+
+function refreshInstallButton() {
+  const btn = $('btn-install');
+  if (!btn) return;
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  btn.hidden = isStandalone() || (!installEvent && !ios);
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installEvent = e;
+  refreshInstallButton();
+});
+window.addEventListener('appinstalled', () => {
+  installEvent = null;
+  refreshInstallButton();
+  toast(t('pwa.installed'));
+});
+
+$('btn-install').addEventListener('click', async () => {
+  if (installEvent) {
+    installEvent.prompt();
+    try { await installEvent.userChoice; } catch { /* annullato */ }
+    installEvent = null;
+    refreshInstallButton();
+    return;
+  }
+  toast(t('pwa.iosHint'), 7000);
+});
+refreshInstallButton();
+
+function teardownConnection() {
+  if (activeConn?.pending?.cancel) try { activeConn.pending.cancel(); } catch {}
+  if (activeConn?.session) try { destroySession(activeConn.session); } catch {}
+  if (activeConn?.pc) try { activeConn.pc.close(); } catch {}
+  stopWaitCountdown();
+  stopAllCameras();
+  incomingFiles.clear();
+  activeConn = null;
+  accepting = false;
+}
+
+/* ---------- pillola di modalità in Home ---------- */
+
+function refreshModePill() {
+  const pill = $('btn-home-mode');
+  if (!pill) return;
+  const relay = getRelayUrl();
+  const mode = getTransportMode();
+  const push = loadPushConfig().on;
+  const tr = relay ? t('home.modeRelay') : (mode === 'nostr' ? t('home.modeNostr') : t('home.modeBus'));
+  pill.textContent = 'QR · ' + tr + (push ? t('home.modePushSuffix') : '');
+  pill.title = t('home.modeTitle');
+}
+$('btn-home-mode')?.addEventListener('click', () => $('btn-settings').click());
+
+/* ---------- impostazioni & wipe ---------- */
+
+$('btn-wipe').addEventListener('click', async () => {
+  if (!(await confirmModal(t('settings.wipeConfirm'), { danger: true }))) return;
+  teardownConnection();
+  stopRinging();
+  hideCallBanner();
+  const cfg = loadPushConfig();
+  const contacts = loadContacts();
+  try { await disablePush({ url: cfg.url, adminSecret: cfg.adminSecret, identity, contacts }); } catch { /* best effort */ }
+  if (cfg.url) {
+    for (const c of contacts) {
+      if (c.wakeCapHash) {
+        try { await revokeCapability({ url: cfg.url, adminSecret: cfg.adminSecret, hash: c.wakeCapHash }); } catch {}
+      }
+    }
+  }
+  await dbWipeAll();
+  contactsCache = [];
+  try {
+    for (const k of Object.keys(localStorage)) if (k.startsWith('urielchat-')) localStorage.removeItem(k);
+  } catch { /* storage bloccato */ }
+  try {
+    const regs = await navigator.serviceWorker?.getRegistrations?.() || [];
+    for (const r of regs) await r.unregister();
+    for (const k of await caches.keys()) if (k.startsWith('urielchat-')) await caches.delete(k);
+  } catch { /* best effort */ }
+  toast(t('settings.wipeDone'));
+  setTimeout(() => location.reload(), 800);
+});
+
+/* ---------- lingua EN / IT ---------- */
+
+document.querySelectorAll('[data-lang-btn]').forEach((btn) => {
+  btn.addEventListener('click', () => setLang(btn.dataset.langBtn));
+});
+
+onLangChange(() => {
+  refreshModePill();
+  if (identity) {
+    $('home-identity').textContent = t('home.fpLabel', { fp: formatFingerprint(identity.fingerprint) });
+  }
+  refreshLockUI();
+  refreshNotifyState();
+  refreshPushUI();
+  probeRelay($('input-relay-url').value.trim());
+  renderContacts();
+  refreshVerifyState();
+  if ($('menu-ttl')) $('menu-ttl').textContent = t('chat.ttlMenu', { val: chatTtlSec ? chatTtlSec + 's' : 'Off' });
+  if (activeConn?.session && !activeConn.gone) setConnStatus('ok', connLabel());
+});
+
+/* ---------- avvio ---------- */
+
+(async () => {
+  applyI18n();
+  if ('serviceWorker' in navigator) {
+    try {
+      await navigator.serviceWorker.register('./sw.js');
+    } catch (err) {
+      console.warn('SW non registrato:', err?.message || String(err));
+    }
+  }
+
+  refreshModePill();
+  identity = await loadIdentity();
+  if (identity) {
+    if (isLockEnabled()) {
+      $('btn-unlock-bio').hidden = !isBiometricEnabled();
+      showScreen('screen-lock');
+    } else await enterHome();
+  }
+})();
