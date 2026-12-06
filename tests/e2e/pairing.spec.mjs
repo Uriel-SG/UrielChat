@@ -32,6 +32,13 @@ test('accoppiamento lento: oltre 30 s di attesa non uccidono la sessione', async
   await setupIdentity(alice, 'Alice');
   await setupIdentity(bob, 'Bob');
 
+  // Modalità manuale locale (STUN off → nessuna risposta automatica via bus)
+  for (const page of [alice, bob]) {
+    await page.click('#btn-settings');
+    await page.uncheck('#toggle-stun');
+    await page.click('#screen-settings .btn-back');
+  }
+
   const invite = await hostInvite(alice);
 
   // chi ospita vede un conto alla rovescia invece di un'attesa muta
