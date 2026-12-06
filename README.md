@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./public/icons/logo.webp" alt="UrielChat" width="160" />
+  <img src="public/icons/favicon.png" alt="UrielChat" width="128" />
 </p>
 
 <h1 align="center">UrielChat</h1>
