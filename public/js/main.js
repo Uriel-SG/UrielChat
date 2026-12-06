@@ -227,6 +227,7 @@ let activeHistoryContact = null; // contatto aperto in #screen-history
 let contactsRenderSeq = 0;     // evita race nell'aggiornamento asincrono dei pulsanti cronologia
 let inviteReturnTransport = null; // canale effimero di ritorno risposta E2E (1-codice)
 let inviteReturnTimers = [];
+let sessionHistoryBuf = [];    // buffer RAM della chat corrente: salvato su disco solo se si salva il contatto
 let swReg = null;
 let installEvent = null;       // prompt di installazione PWA (Chromium)
 let waitCountdown = null;      // conto alla rovescia dell attesa in corso
@@ -472,28 +473,44 @@ async function startHostAnswerCapture(conn, stillHere) {
     }
   };
 
-  // Canale effimero automatico in parallelo (evita copia/incolla e background iOS)
-  listenAutoAnswer(conn, () => !finished && stillHere(), tryComplete);
+  // Canale effimero automatico in parallelo (popola il campo risposta e completa da solo)
+  listenAutoAnswer(conn, () => !finished && stillHere(), (code) => {
+    if ($('input-answer')) $('input-answer').value = code;
+    tryComplete(code);
+  });
 
-  // "Completa" (incolla) funziona SUBITO. BUG CORRETTO: il pulsante veniva
-  // collegato solo DOPO l'apertura della fotocamera; con fotocamera lenta, o con
-  // il popup del permesso ancora aperto, il click andava perso (e la risposta
-  // incollata veniva perfino cancellata) → "timeout connessione".
+  // "Completa" (incolla) funziona SUBITO.
   $('btn-complete-answer').onclick = async () => {
     await tryComplete($('input-answer').value.trim());
   };
 
-  await openCamera($('host-camera'), $('host-camera-error'), stillHere);
-  if (!stillHere() || finished) return;
+  let stopScan = null;
+  const camDetails = $('host-camera-details');
+  const stopHostScanner = () => {
+    if (stopScan) { stopScan(); stopScan = null; }
+    stopCamera($('host-camera'));
+  };
+  const startHostScanner = async () => {
+    if (finished || !stillHere() || stopScan) return;
+    await openCamera($('host-camera'), $('host-camera-error'), () => !finished && stillHere() && (!camDetails || camDetails.open));
+    if (!stillHere() || finished || (camDetails && !camDetails.open)) return;
+    stopScan = startScanLoop(
+      $('host-camera'),
+      (text) => { tryComplete(text); },
+      () => !finished && stillHere() && (!camDetails || camDetails.open),
+    );
+  };
+  onLeaveScreen('screen-host', stopHostScanner);
 
-  // BarcodeDetector se c'è, altrimenti jsQR vendored: funziona anche su iOS/Firefox
-  const stopScan = startScanLoop(
-    $('host-camera'),
-    (text) => { tryComplete(text); },
-    () => !finished && stillHere(),
-  );
-  // un loop per sessione: chiuso all'uscita (prima se ne accumulava uno per ogni "Ospita")
-  onLeaveScreen('screen-host', stopScan);
+  const offlineOnly = !useStun() && !getRelayUrl();
+  if (camDetails) {
+    camDetails.open = offlineOnly;
+    camDetails.ontoggle = () => {
+      if (camDetails.open) startHostScanner();
+      else stopHostScanner();
+    };
+  }
+  if (offlineOnly) await startHostScanner();
 }
 
 /* ---------- fotocamera e stato visibile ---------- */
@@ -781,6 +798,7 @@ function finishConnection(ready) {
   ++flowSeq;
   accepting = false;
   chatTtlSec = 0;
+  sessionHistoryBuf = [];
   incomingFiles.clear();
   clearPendingAttachment();
   if ($('menu-ttl')) $('menu-ttl').textContent = t('chat.ttlMenu', { val: t('menu.cancel') === 'Cancel' ? 'Off' : 'Off' });
@@ -970,8 +988,14 @@ function isSavedContactFp(fp) {
 }
 
 function persistChatEntry(fp, entry) {
-  if (!fp || !isHistoryEnabled() || !isSavedContactFp(fp)) return;
-  appendHistoryEntry(fp, entry).catch(() => {});
+  if (!fp || !entry?.id || !isHistoryEnabled()) return;
+  if (!sessionHistoryBuf.some((item) => item.id === entry.id)) {
+    sessionHistoryBuf.push(entry);
+    if (sessionHistoryBuf.length > 200) sessionHistoryBuf.shift();
+  }
+  if (isSavedContactFp(fp)) {
+    appendHistoryEntry(fp, entry).catch(() => {});
+  }
 }
 
 function renderHistoryEntry(entry, { container, fp, historyOnly = false, scroll = false } = {}) {
@@ -997,6 +1021,9 @@ function attachMessageDelete(div, { id = null, outgoing = false, fp = null, hist
     if (!(await confirmModal(t(promptKey), { danger: true, okText: t('chat.delBtn') }))) return;
     removeChatElement(div);
     const targetFp = fp || activeConn?.peerFingerprint;
+    if (id && !historyOnly) {
+      sessionHistoryBuf = sessionHistoryBuf.filter((item) => item.id !== id);
+    }
     if (id && targetFp && isSavedContactFp(targetFp)) {
       deleteHistoryEntry(targetFp, id).catch(() => {});
     }
@@ -1268,6 +1295,7 @@ async function handleDecryptedMessage(pt, channel) {
     }
     if (msg.k === 'del' && typeof msg.id === 'string' && /^[a-f0-9]{16}$/i.test(msg.id)) {
       const delId = msg.id.toLowerCase();
+      sessionHistoryBuf = sessionHistoryBuf.filter((item) => item.id !== delId);
       const target = $('chat-log')?.querySelector(`[data-msg-id="${delId}"][data-msg-out="0"]`);
       if (target) removeChatElement(target);
       if (activeConn?.peerFingerprint && isSavedContactFp(activeConn.peerFingerprint)) {
@@ -1510,6 +1538,7 @@ $('menu-disconnect').addEventListener('click', async () => {
 });
 $('menu-wipe-chat').addEventListener('click', () => {
   closeMenu();
+  sessionHistoryBuf = [];
   clearLogElements($('chat-log'));
   addSystemMsg(t('chat.wiped'));
   if (activeConn?.peerFingerprint && isSavedContactFp(activeConn.peerFingerprint)) {
@@ -1685,14 +1714,21 @@ $('btn-contacts').addEventListener('click', () => { renderContacts(); showScreen
 $('menu-save-contact').addEventListener('click', () => {
   if (!activeConn?.peerAlias) return toast(t('contacts.noneActive'));
   closeMenu();
+  const fp = activeConn.peerFingerprint;
   saveContact({
     alias: activeConn.peerAlias,
-    fingerprint: activeConn.peerFingerprint,
+    fingerprint: fp,
     pk: activeConn.peerPubKey,
     ecdhPub: activeConn.peerEcdhPubHex,
     wake: activeConn.peerWake,
     wakeCapHash: activeConn.myWakeCapHash,
   });
+  if (fp && isHistoryEnabled() && sessionHistoryBuf.length) {
+    const snapshot = sessionHistoryBuf.slice();
+    (async () => {
+      for (const entry of snapshot) await appendHistoryEntry(fp, entry);
+    })().catch(() => {});
+  }
 });
 
 /* ---------- relay rendezvous (opzionale, per i contatti salvati) ---------- */
@@ -2222,6 +2258,7 @@ function teardownConnection() {
   stopAllCameras();
   incomingFiles.clear();
   clearPendingAttachment();
+  sessionHistoryBuf = [];
   activeConn = null;
   accepting = false;
 }

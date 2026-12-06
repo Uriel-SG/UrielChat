@@ -151,15 +151,18 @@
       </details>
       <p id="host-status" class="status-line" data-i18n="host.waitDefault">Waiting for contact…</p>
       <div id="host-answer" class="host-answer" hidden>
-        <h2 class="step-title" data-i18n="host.step2Title">Step 2 of 2</h2>
-        <p class="explain" data-i18n="host.step2Text">Your contact scanned your code and now shows theirs. Scan it below or paste it.</p>
-        <div class="camera-frame">
-          <video id="host-camera" playsinline muted autoplay></video>
-          <div class="camera-reticle"></div>
-        </div>
-        <p id="host-camera-error" class="status-line" hidden></p>
+        <h2 class="step-title" data-i18n="host.step2Title">Answer &amp; offline mode</h2>
+        <p class="explain" data-i18n="host.step2Text">In online mode the encrypted answer fills in automatically here. Only offline, paste it below or scan the QR.</p>
+        <details id="host-camera-details" class="host-code-details">
+          <summary data-i18n="host.scanSummary">Scan answer QR (offline mode)</summary>
+          <div class="camera-frame">
+            <video id="host-camera" playsinline muted autoplay></video>
+            <div class="camera-reticle"></div>
+          </div>
+          <p id="host-camera-error" class="status-line" hidden></p>
+        </details>
         <textarea id="input-answer" class="paste-area" rows="3"
-                  placeholder="Paste here the code shown on your contact's device"
+                  placeholder="Populates automatically (or paste manual answer here)"
                   data-i18n-placeholder="host.answerPh" spellcheck="false" autocomplete="off"></textarea>
         <button id="btn-complete-answer" class="btn btn-primary btn-block" data-i18n="host.completeBtn">Complete connection</button>
       </div>

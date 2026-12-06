@@ -153,6 +153,19 @@ test('primo contatto con UN solo codice: risposta cifrata automatica senza incol
   await bob.click('.send-btn');
   await expect(alice.locator('.msg.in')).toContainText('un-solo-codice-ok', { timeout: 15000 });
 
+  // Entrambi salvano il contatto DOPO lo scambio e chiudono: entrambi devono avere la cronologia
+  for (const [page, peerAlias] of [[alice, 'BobAuto'], [bob, 'AliceAuto']]) {
+    await page.click('#btn-chat-menu');
+    await page.click('#menu-save-contact');
+    await page.click('#btn-chat-back');
+    await page.click('#btn-contacts');
+    const rewind = page.locator('.contact-item .contact-history-btn');
+    await expect(rewind).toHaveClass(/has-history/, { timeout: 10000 });
+    await rewind.click();
+    await expect(page.locator('#history-peer-name')).toHaveText(peerAlias);
+    await expect(page.locator('#history-log')).toContainText('un-solo-codice-ok');
+  }
+
   await ctxA.close();
   await ctxB.close();
 });
