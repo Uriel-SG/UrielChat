@@ -68,11 +68,13 @@
   overflow-y: auto;
 }
 .center-card > * { flex-shrink: 0; }
-.logo-big {
-  border-radius: 24%;
+.logo-big,
+.logo-lock {
+  width: clamp(148px, 42vw, 184px);
+  height: auto;
+  max-height: 184px;
   object-fit: contain;
-  max-height: 100px;
-  filter: drop-shadow(0 0 18px rgba(127, 163, 217, 0.38));
+  filter: drop-shadow(0 6px 24px rgba(127, 163, 217, 0.38));
 }
 .wordmark {
   font-family: var(--display);

@@ -12,7 +12,7 @@
  * indesiderabili aggiornamenti (cache "avvelenata" durante lo sviluppo).
  */
 
-const CACHE = 'urielchat-v31'; // bump = la vecchia cache viene eliminata
+const CACHE = 'urielchat-v32'; // bump = la vecchia cache viene eliminata
 const APP_SHELL = [
   './',
   './index.html',
@@ -53,6 +53,7 @@ const APP_SHELL = [
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
   './icons/apple-touch-icon-180.png',
+  './icons/favicon.png',
   './icons/logo.webp',
   './icons/bg_cyber.webp',
 ];

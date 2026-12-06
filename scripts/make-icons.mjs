@@ -26,6 +26,7 @@ const TARGETS = [
   // maskable: il logo sta nella "safe zone" (~60%), così i ritagli non lo toccano
   { file: 'icon-maskable-512.png', size: 512, ratio: 0.58 },
   { file: 'apple-touch-icon-180.png', size: 180, ratio: 0.84 },
+  { file: 'favicon.png', size: 128, ratio: 0.96, transparent: true },
 ];
 
 const browser = await chromium.launch();
@@ -36,8 +37,8 @@ const page = await browser.newPage();
 const logoDataUrl = 'data:image/webp;base64,'
   + (await readFile(LOGO)).toString('base64');
 
-for (const { file, size, ratio } of TARGETS) {
-  const dataUrl = await page.evaluate(async ({ url, size, ratio, background }) => {
+for (const { file, size, ratio, transparent = false } of TARGETS) {
+  const dataUrl = await page.evaluate(async ({ url, size, ratio, background, transparent }) => {
     const img = new Image();
     img.src = url;
     await img.decode();
@@ -46,8 +47,10 @@ for (const { file, size, ratio } of TARGETS) {
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d');
-    ctx.fillStyle = background;
-    ctx.fillRect(0, 0, size, size);
+    if (!transparent) {
+      ctx.fillStyle = background;
+      ctx.fillRect(0, 0, size, size);
+    }
 
     const side = size * ratio;
     const scale = Math.min(side / img.naturalWidth, side / img.naturalHeight);
@@ -57,7 +60,7 @@ for (const { file, size, ratio } of TARGETS) {
     ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
 
     return canvas.toDataURL('image/png');
-  }, { url: logoDataUrl, size, ratio, background: BACKGROUND });
+  }, { url: logoDataUrl, size, ratio, background: BACKGROUND, transparent });
 
   const bytes = Buffer.from(dataUrl.replace(/^data:image\/png;base64,/, ''), 'base64');
   await writeFile(join(ICONS, file), bytes);
