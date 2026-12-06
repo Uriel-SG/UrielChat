@@ -6,7 +6,7 @@
  */
 
 import { createIdentity, loadIdentity, sanitizeAlias } from './crypto/identity.js';
-import { formatFingerprint, safetyNumber, toHex } from './crypto/util.js';
+import { formatFingerprint, safetyNumber, toHex, enc, sha256 } from './crypto/util.js';
 import { encryptMessage, decryptMessage, destroySession, mixPqSecret } from './crypto/session.js';
 import {
   mlKem768KeyGen, mlKem768Encaps, mlKem768Decaps,
@@ -17,6 +17,7 @@ import { hostConnection, joinConnection } from './net/connect.js';
 import { INVITE_PREFIX, ANSWER_PREFIX } from './net/invite.js';
 import { canScanQr, ensureVideoPlaying, startScanLoop } from './scan.js';
 import { RendezvousClient } from './net/rendezvous.js';
+import { sealEnvelope, openEnvelope } from './net/envelope.js';
 import { createRendezvousTransport } from './net/transport/index.js';
 import { reachContact } from './net/rendezvous-flow.js';
 import { RingListener } from './net/ring.js';
@@ -224,6 +225,9 @@ let pendingAttachment = null;  // { prep, previewUrl } in attesa di invio manual
 let pendingRingContact = null; // contatto che ha squillato e attende risposta
 let activeHistoryContact = null; // contatto aperto in #screen-history
 let contactsRenderSeq = 0;     // evita race nell'aggiornamento asincrono dei pulsanti cronologia
+let inviteReturnTransport = null; // canale effimero di ritorno risposta E2E (1-codice)
+let inviteReturnTimers = [];
+let swReg = null;
 let installEvent = null;       // prompt di installazione PWA (Chromium)
 let waitCountdown = null;      // conto alla rovescia dell attesa in corso
 let flowSeq = 0;               // tentativo di collegamento corrente: i vecchi non toccano lo stato
@@ -365,6 +369,81 @@ $('btn-host').addEventListener('click', async () => {
 
 /* --- host: cattura la risposta del contatto e completa l'handshake --- */
 
+async function deriveInviteRoomId(inviteCode) {
+  const hash = await sha256(enc.encode('uc3-ans:' + String(inviteCode || '').trim()));
+  return toHex(hash).slice(0, 32);
+}
+
+function closeInviteReturnTransport() {
+  for (const id of inviteReturnTimers) clearTimeout(id);
+  inviteReturnTimers = [];
+  if (inviteReturnTransport) {
+    try { inviteReturnTransport.close(); } catch { /* già chiuso */ }
+    inviteReturnTransport = null;
+  }
+}
+
+async function listenAutoAnswer(conn, stillWaiting, onAnswer) {
+  if (!useStun() && !getRelayUrl()) return;
+  try {
+    const roomId = await deriveInviteRoomId(conn.invite);
+    if (!stillWaiting()) return;
+    const transport = createRendezvousTransport(getRelayUrl(), { mode: getTransportMode() });
+    closeInviteReturnTransport();
+    inviteReturnTransport = transport;
+    const seen = new Set();
+    await transport.ready();
+    if (!stillWaiting() || inviteReturnTransport !== transport) {
+      try { transport.close(); } catch {}
+      return;
+    }
+    const unsub = await transport.subscribe(roomId, async (raw) => {
+      if (!stillWaiting() || inviteReturnTransport !== transport) return;
+      try {
+        const opened = await openEnvelope(identity, roomId, raw, { seen });
+        if (opened?.code && extractCode(opened.code, ANSWER_PREFIX)) {
+          setStatus($('host-status'), t('host.autoAnswerGot'));
+          onAnswer(opened.code);
+        }
+      } catch { /* busta estranea o replay */ }
+    });
+    if (!stillWaiting() || inviteReturnTransport !== transport) {
+      try { unsub?.(); } catch {}
+      try { transport.close(); } catch {}
+    }
+  } catch { /* best-effort: resta disponibile QR/incolla manuale */ }
+}
+
+async function publishAutoAnswer(inviteCode, answerInvite, peerEcdhPubHex, stillWaiting) {
+  if (!peerEcdhPubHex || !answerInvite) return;
+  if (!useStun() && !getRelayUrl()) return;
+  try {
+    const roomId = await deriveInviteRoomId(inviteCode);
+    if (!stillWaiting()) return;
+    const transport = createRendezvousTransport(getRelayUrl(), { mode: getTransportMode() });
+    closeInviteReturnTransport();
+    inviteReturnTransport = transport;
+    await transport.ready();
+    if (!stillWaiting() || inviteReturnTransport !== transport) {
+      try { transport.close(); } catch {}
+      return;
+    }
+    const pushOnce = async () => {
+      if (!stillWaiting() || inviteReturnTransport !== transport) return false;
+      const env = await sealEnvelope(peerEcdhPubHex, roomId, answerInvite);
+      await transport.publish(roomId, env);
+      return true;
+    };
+    if (await pushOnce()) {
+      setStatus($('host-status'), t('join.autoSent'));
+      for (const delay of [3000, 8000]) {
+        const tid = setTimeout(() => { pushOnce().catch(() => {}); }, delay);
+        inviteReturnTimers.push(tid);
+      }
+    }
+  } catch { /* best-effort: resta disponibile QR/Condividi manuale */ }
+}
+
 async function startHostAnswerCapture(conn, stillHere) {
   $('host-answer').hidden = false;
   $('btn-complete-answer').disabled = false;
@@ -382,6 +461,7 @@ async function startHostAnswerCapture(conn, stillHere) {
     try {
       const ready = await conn.complete(answer);
       finished = true;
+      closeInviteReturnTransport();
       stopCamera($('host-camera'));
       finishConnection(ready);
     } catch (err) {
@@ -391,6 +471,9 @@ async function startHostAnswerCapture(conn, stillHere) {
       inFlight = false;
     }
   };
+
+  // Canale effimero automatico in parallelo (evita copia/incolla e background iOS)
+  listenAutoAnswer(conn, () => !finished && stillHere(), tryComplete);
 
   // "Completa" (incolla) funziona SUBITO. BUG CORRETTO: il pulsante veniva
   // collegato solo DOPO l'apertura della fotocamera; con fotocamera lenta, o con
@@ -648,6 +731,12 @@ async function acceptInvite(inviteText) {
     watchIce(conn.pc, () => Boolean(activeConn?.session));
     onLeaveScreen('screen-host', () => { if (attempt === flowSeq && !activeConn?.session) teardownConnection(); });
     accepting = false;
+    publishAutoAnswer(
+      inviteText,
+      conn.answerInvite,
+      conn.peerEcdhPubHex,
+      () => attempt === flowSeq && !activeConn?.session,
+    );
 
     $('btn-copy-invite').onclick = async () => {
       if (await copyTextToClipboard(conn.answerInvite)) toast(t('host.respCopied'));
@@ -666,10 +755,11 @@ async function acceptInvite(inviteText) {
 
     const ready = await conn.waitReady();
     if (attempt !== flowSeq) return;
+    closeInviteReturnTransport();
     finishConnection(ready);
   } catch (err) {
     if (attempt !== flowSeq) return;
-    reportFailure(t('join.failed', { err: errMsg(err) }));
+    reportFailure(err?.closed && isIosDevice() ? t('join.iosBgClosed') : t('join.failed', { err: errMsg(err) }));
     teardownConnection();
   } finally {
     if (attempt === flowSeq) accepting = false;
@@ -1796,6 +1886,9 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   if (callKick) { try { callKick(); } catch { /* best effort */ } }
   repairRinging();
+  if (!activeConn?.session && !activeConn?.pending) {
+    swReg?.update?.().catch(() => {});
+  }
 });
 window.addEventListener('pageshow', (e) => {
   if (!e.persisted) return;
@@ -2121,6 +2214,7 @@ $('btn-install').addEventListener('click', async () => {
 refreshInstallButton();
 
 function teardownConnection() {
+  closeInviteReturnTransport();
   if (activeConn?.pending?.cancel) try { activeConn.pending.cancel(); } catch {}
   if (activeConn?.session) try { destroySession(activeConn.session); } catch {}
   if (activeConn?.pc) try { activeConn.pc.close(); } catch {}
@@ -2206,8 +2300,17 @@ onLangChange(() => {
 (async () => {
   applyI18n();
   if ('serviceWorker' in navigator) {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let swReloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || swReloaded) return;
+      if (activeConn?.session || activeConn?.pending) return;
+      swReloaded = true;
+      location.reload();
+    });
     try {
-      await navigator.serviceWorker.register('./sw.js');
+      swReg = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
+      swReg.update().catch(() => {});
     } catch (err) {
       console.warn('SW non registrato:', err?.message || String(err));
     }

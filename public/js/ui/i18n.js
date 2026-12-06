@@ -93,6 +93,7 @@ const DICT = {
     'host.completeBtn': 'Complete connection',
     'host.prep': 'Preparing…',
     'host.answerGot': 'Answer received: completing connection…',
+    'host.autoAnswerGot': 'Encrypted answer received automatically, opening chat…',
     'host.answerRejected': 'Answer rejected: {err}',
     'host.expired': 'Code expired: tap "Host" again to generate a new one',
     'host.copied': 'Code copied',
@@ -117,6 +118,8 @@ const DICT = {
     'join.sendRespTitle': 'Step 2 of 2 — send your answer',
     'join.sendRespText': 'Your answer code must reach your contact: show the QR or use Copy/Share. Chat opens automatically once they paste it. Valid for 20 minutes.',
     'join.waitPaste': 'Waiting for contact to paste answer',
+    'join.autoSent': 'Encrypted answer sent automatically ✓ Stay in the app while chat opens…',
+    'join.iosBgClosed': 'iOS suspended the connection in background. Next time use Share (without leaving the app) or retry with a new code.',
     'join.failed': 'Connection failed: {err}',
 
     'cam.unavailable': 'Camera unavailable in this browser: paste the code.',
@@ -385,6 +388,7 @@ const DICT = {
     'host.completeBtn': 'Completa connessione',
     'host.prep': 'Preparazione…',
     'host.answerGot': 'Risposta ricevuta: completo il collegamento…',
+    'host.autoAnswerGot': 'Risposta cifrata ricevuta in automatico, apro la chat…',
     'host.answerRejected': '✗ Risposta rifiutata: {err}',
     'host.expired': 'Codice scaduto: premi di nuovo "Ospita" per generarne uno nuovo',
     'host.copied': 'Codice copiato',
@@ -409,6 +413,8 @@ const DICT = {
     'join.sendRespTitle': 'Passo 2 di 2 — invia la tua risposta',
     'join.sendRespText': 'Il tuo codice di risposta deve arrivare al contatto: mostragli il QR, oppure usa Copia/Condividi. La chat si apre da sola appena lo incolla. Avete 20 minuti.',
     'join.waitPaste': 'Aspetto che il contatto incolli la risposta',
+    'join.autoSent': 'Risposta cifrata inviata in automatico ✓ Resta nell\'app mentre la chat si apre…',
+    'join.iosBgClosed': 'iOS ha sospeso il collegamento in background. Usa Condividi (senza uscire dall\'app) oppure riprova con un nuovo codice.',
     'join.failed': 'Collegamento fallito: {err}',
 
     'cam.unavailable': 'Fotocamera non disponibile in questo browser: incolla il codice.',

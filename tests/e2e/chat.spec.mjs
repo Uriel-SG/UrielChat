@@ -69,6 +69,13 @@ test('flusso end-to-end: Alice ospita, Bob si unisce, scambiano messaggi', async
   await setupIdentity(alice, ALIAS_A);
   await setupIdentity(bob, ALIAS_B);
 
+  // Modalità manuale locale (STUN off → nessuna rete esterna, verifica copia/incolla UC3A)
+  for (const page of [alice, bob]) {
+    await page.click('#btn-settings');
+    await page.uncheck('#toggle-stun');
+    await page.click('#screen-settings .btn-back');
+  }
+
   const invite = await hostInvite(alice);
   const answer = await joinAndAnswer(bob, invite);
   await hostComplete(alice, answer);
@@ -113,4 +120,39 @@ test('flusso end-to-end: Alice ospita, Bob si unisce, scambiano messaggi', async
   await expect(bob.locator('.msg.in', { hasText: MSG_A })).toHaveCount(0, { timeout: 10000 });
 
   await context.close();
+});
+
+test('primo contatto con UN solo codice: risposta cifrata automatica senza incollare UC3A', async ({ browser }) => {
+  const RELAY_URL = 'https://localhost:8443/relay';
+  const ctxA = await browser.newContext({ ignoreHTTPSErrors: true });
+  const ctxB = await browser.newContext({ ignoreHTTPSErrors: true });
+  const alice = await ctxA.newPage();
+  const bob = await ctxB.newPage();
+
+  for (const [page, alias] of [[alice, 'AliceAuto'], [bob, 'BobAuto']]) {
+    await page.goto('/');
+    await setupIdentity(page, alias);
+    await page.click('#btn-settings');
+    await page.fill('#input-relay-url', RELAY_URL);
+    await page.locator('#input-relay-url').dispatchEvent('change');
+    await expect(page.locator('#relay-state')).toContainText('✓', { timeout: 15000 });
+    await page.click('#screen-settings .btn-back');
+  }
+
+  const invite = await hostInvite(alice);
+  await bob.click('#btn-join');
+  await bob.click('#tab-paste');
+  await bob.fill('#input-invite', invite);
+  await bob.click('#btn-accept-invite');
+
+  // Entrambi entrano in chat SENZA che Alice incolli nulla in #input-answer
+  await expect(alice.locator('#screen-chat')).toHaveClass(/active/, { timeout: 25000 });
+  await expect(bob.locator('#screen-chat')).toHaveClass(/active/, { timeout: 25000 });
+
+  await bob.fill('#input-message', 'un-solo-codice-ok');
+  await bob.click('.send-btn');
+  await expect(alice.locator('.msg.in')).toContainText('un-solo-codice-ok', { timeout: 15000 });
+
+  await ctxA.close();
+  await ctxB.close();
 });

@@ -77,7 +77,7 @@ function iceDiagnosis(pc) {
 }
 
 /** Rifiuta se la connessione ICE muore: niente attese infinite e silenziose. */
-function watchIceFailure(pc, reject, timeoutMs = SESSION_TTL) {
+function watchIceFailure(pc, reject, timeoutMs = SESSION_TTL, { failOnIceFailed = true } = {}) {
   const timer = setTimeout(() => {
     cleanup();
     reject(timedOut('tempo scaduto: nessuno ha incollato il codice entro '
@@ -85,18 +85,18 @@ function watchIceFailure(pc, reject, timeoutMs = SESSION_TTL) {
   }, timeoutMs);
   const onChange = () => {
     const s = pc.iceConnectionState;
-    if (s === 'failed') {
+    if (s === 'failed' && failOnIceFailed) {
       cleanup();
       reject(new Error('collegamento fallito: i due dispositivi non si raggiungono '
         + '(serve STUN/TURN o la stessa rete locale)'));
     } else if (s === 'closed') {
       cleanup();
-      reject(new Error('collegamento interrotto'));
+      const err = new Error('collegamento interrotto');
+      err.closed = true;
+      reject(err);
     }
-    // 'disconnected' e TRANSIENTE: con un offerente ancora in attesa di
-    // risposta significa solo "nessun candidato remoto applicato". Non va
-    // trattato come guasto, altrimenti un accoppiamento lento fallisce pur
-    // essendo tutto a posto.
+    // 'disconnected' (e 'failed' prima che arrivi la risposta su iOS) è
+    // transiente: in attesa della risposta remota non va trattato come guasto.
   };
   function cleanup() {
     clearTimeout(timer);
@@ -218,7 +218,7 @@ export async function joinConnection(identity, inviteText, { useStun = false, ic
         + 'Controlla che il contatto abbia incollato la tua risposta '
         + '(oppure riprova con un codice nuovo).'));
     }, SESSION_TTL);
-    unwatchIce = watchIceFailure(pc, (err) => { clearTimeout(timer); reject(err); }, SESSION_TTL);
+    unwatchIce = watchIceFailure(pc, (err) => { clearTimeout(timer); reject(err); }, SESSION_TTL, { failOnIceFailed: false });
     pc.addEventListener('datachannel', (ev) => {
       clearTimeout(timer);
       if (unwatchIce) unwatchIce();
@@ -249,6 +249,7 @@ export async function joinConnection(identity, inviteText, { useStun = false, ic
     answerInvite,
     peerAlias: off.alias,
     peerFingerprint,
+    peerEcdhPubHex: toHex(off.ecdhPub),
     /** abbandono dell'attesa: chiude la PC e fa fallire subito waitReady() */
     cancel() {
       abortChannel(new Error('annullato'));
