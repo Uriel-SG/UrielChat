@@ -109,6 +109,23 @@
     </div>
   </section>
 
+  <!-- ============ CRONOLOGIA CONTATTO ============ -->
+  <section id="screen-history" class="screen" aria-label="Chat history">
+    <header class="app-bar">
+      <button class="icon-btn btn-back" data-target="screen-contacts" aria-label="Back" data-i18n-aria="nav.back">‹</button>
+      <div class="chat-peer">
+        <div id="history-peer-name" class="chat-peer-name">—</div>
+        <div id="history-peer-sub" class="chat-peer-sub" data-i18n="history.sub">Encrypted local history</div>
+      </div>
+      <button id="btn-history-clear" class="icon-btn" aria-label="Clear history" title="Clear history"
+              data-i18n-aria="history.clearAria" data-i18n-title="history.clearAria">🗑</button>
+    </header>
+    <div id="history-log" class="chat-log" role="log"></div>
+    <footer class="history-footer">
+      <button id="btn-history-call" class="btn btn-primary btn-block" data-i18n="history.openChat">Open live chat</button>
+    </footer>
+  </section>
+
   <!-- ============ HOST (mostra QR) ============ -->
   <section id="screen-host" class="screen" aria-label="Invite">
     <header class="app-bar">
@@ -274,7 +291,11 @@
         <p class="explain-small" data-i18n="settings.stunDesc">Enables P2P connections across different networks (4G/5G, separate Wi-Fi) via public STUN. Turn off for local-LAN-only mode.</p>
         <input id="input-ice-servers" type="text" placeholder="Optional custom STUN/TURN (e.g. stun:... or JSON)"
                data-i18n-placeholder="settings.icePh" spellcheck="false" autocomplete="off" />
-        <p class="explain-small" data-i18n="settings.historyNote">History is never saved: chats live in memory only and vanish when you close the app. Only your identity keys and saved contacts remain on device.</p>
+        <label class="toggle-row">
+          <input id="toggle-history" type="checkbox" checked />
+          <span data-i18n="settings.historyToggle">Save local history (saved contacts)</span>
+        </label>
+        <p class="explain-small" data-i18n="settings.historyNote">Chats with saved contacts are stored locally with AES-GCM encryption. Temporary chats and disappearing messages are never saved.</p>
         <div class="host-actions">
           <button id="btn-lock-setup" type="button" class="btn btn-ghost" data-i18n="settings.lockSet">Set lock PIN</button>
           <button id="btn-lock-bio" type="button" class="btn btn-ghost" hidden data-i18n="settings.lockBioEnable">Enable biometrics (WebAuthn)</button>

@@ -598,10 +598,53 @@
   text-align: left;
   clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, var(--cut) 100%, 0 calc(100% - var(--cut)));
 }
-.contact-item .name { font-family: var(--display); font-size: 17px; font-weight: 600; color: #fff; overflow-wrap: anywhere; }
+.contact-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.contact-item .name { flex: 1; min-width: 0; font-family: var(--display); font-size: 17px; font-weight: 600; color: #fff; overflow-wrap: anywhere; }
+.contact-history-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: var(--radius);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-faint);
+  font-size: 16px;
+  line-height: 1;
+  padding: 0;
+  cursor: default;
+  opacity: 0.45;
+  transition: border-color .15s, background .15s, color .15s, opacity .15s;
+}
+.contact-history-btn.has-history {
+  color: var(--steel);
+  border-color: rgba(127, 163, 217, 0.45);
+  background: rgba(127, 163, 217, 0.14);
+  cursor: pointer;
+  opacity: 1;
+}
+.contact-history-btn.has-history:active {
+  background: rgba(127, 163, 217, 0.28);
+}
 .contact-item .fp { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 11px; color: var(--text-faint); word-break: break-all; }
 .contact-item .contact-actions { display: flex; gap: 8px; margin-top: 8px; }
 .contact-item .contact-actions button { flex: 1; font-size: 12px; padding: 8px 10px; min-height: 40px; }
+
+.history-footer {
+  padding: 10px 14px calc(10px + var(--sab));
+  border-top: 1px solid var(--line);
+  background: var(--bg-elev);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  flex-shrink: 0;
+}
 
 /* ---------- chiamata (contatto fidato, senza QR) ---------- */
 

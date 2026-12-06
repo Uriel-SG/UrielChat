@@ -27,6 +27,11 @@ import {
 import { prepareOutboundFile, chunkBytes, reassembleChunks, MAX_FILE_BYTES } from './net/media.js';
 import { dbWipeAll } from './store/db.js';
 import {
+  HISTORY_KEY, MAX_HISTORY_FILE_BYTES, isHistoryEnabled, setHistoryEnabled,
+  hasContactHistory, loadContactHistory, appendHistoryEntry,
+  deleteHistoryEntry, clearContactHistory,
+} from './store/history.js';
+import {
   CONTACTS_KEY, normalizeContactsList, loadVaultContacts, saveVaultContacts,
   isLockEnabled, isVaultUnlocked, setupLock, clearLock, verifyPin,
   isBiometricSupported, isBiometricEnabled, enableBiometricLock,
@@ -76,6 +81,10 @@ function showScreen(id) {
   // accesa tornando indietro da "Unisciti" con la freccia)
   if (id !== 'screen-join') stopCamera($('camera-preview'));
   if (id !== 'screen-host') stopCamera($('host-camera'));
+  if (id !== 'screen-history') {
+    clearLogElements($('history-log'));
+    activeHistoryContact = null;
+  }
   syncBackGuard(id);
 }
 
@@ -167,6 +176,8 @@ let chatTtlSec = 0;        // 0 = messaggi permanenti fino a chiusura; >0 = effi
 const incomingFiles = new Map();
 let pendingAttachment = null;  // { prep, previewUrl } in attesa di invio manuale
 let pendingRingContact = null; // contatto che ha squillato e attende risposta
+let activeHistoryContact = null; // contatto aperto in #screen-history
+let contactsRenderSeq = 0;     // evita race nell'aggiornamento asincrono dei pulsanti cronologia
 let installEvent = null;       // prompt di installazione PWA (Chromium)
 let waitCountdown = null;      // conto alla rovescia dell attesa in corso
 let flowSeq = 0;               // tentativo di collegamento corrente: i vecchi non toccano lo stato
@@ -189,6 +200,15 @@ try { $('toggle-stun').checked = localStorage.getItem(STUN_KEY) !== '0'; } catch
 $('toggle-stun').addEventListener('change', () => {
   try { localStorage.setItem(STUN_KEY, $('toggle-stun').checked ? '1' : '0'); } catch { /* storage bloccato */ }
 });
+
+if ($('toggle-history')) {
+  $('toggle-history').checked = isHistoryEnabled();
+  $('toggle-history').addEventListener('change', () => {
+    const on = $('toggle-history').checked;
+    setHistoryEnabled(on);
+    toast(t(on ? 'settings.historyOn' : 'settings.historyOff'));
+  });
+}
 
 function getTransportMode() {
   try {
@@ -654,10 +674,28 @@ function finishConnection(ready) {
   stopAllCameras();
 
   $('chat-peer-name').textContent = peerAlias;
-  $('chat-log').textContent = '';
+  clearLogElements($('chat-log'));
   $('chat-warn').hidden = true;
   showScreen('screen-chat');
+  let historySlot = null;
+  if (known) {
+    historySlot = document.createElement('div');
+    historySlot.className = 'history-slot';
+    $('chat-log').appendChild(historySlot);
+  }
   addSystemMsg(t('chat.opened', { alias: peerAlias }));
+
+  if (known && historySlot) {
+    loadContactHistory(peerFingerprint).then((entries) => {
+      if (activeConn?.channel !== channel || !historySlot.isConnected) return;
+      if (!entries.length) { historySlot.remove(); return; }
+      for (const entry of entries) {
+        renderHistoryEntry(entry, { container: historySlot, fp: peerFingerprint, scroll: false });
+      }
+      addSystemMsg('— ' + t('history.banner') + ' —', historySlot);
+      $('chat-log').scrollTop = $('chat-log').scrollHeight;
+    }).catch(() => { historySlot.remove(); });
+  }
 
   $('input-message').disabled = false;
   $('btn-send').disabled = false;
@@ -783,12 +821,12 @@ function setConnStatus(kind, text) {
   else if (statusEl.childNodes[1]) statusEl.childNodes[1].textContent = ' ' + text;
 }
 
-function addSystemMsg(text) {
+function addSystemMsg(text, container = $('chat-log')) {
   const div = document.createElement('div');
   div.className = 'msg system';
   div.textContent = text;
-  $('chat-log').appendChild(div);
-  $('chat-log').scrollTop = $('chat-log').scrollHeight;
+  container.appendChild(div);
+  if (container === $('chat-log')) container.scrollTop = container.scrollHeight;
 }
 
 function removeChatElement(div) {
@@ -796,18 +834,56 @@ function removeChatElement(div) {
   try { div.remove(); } catch {}
 }
 
-function attachMessageDelete(div, { id = null, outgoing = false } = {}) {
+function clearLogElements(el) {
+  if (!el) return;
+  for (const node of [...el.children]) {
+    if (node.classList?.contains('history-slot')) clearLogElements(node);
+    removeChatElement(node);
+  }
+  el.textContent = '';
+}
+
+function isSavedContactFp(fp) {
+  return Boolean(fp && loadContacts().some((c) => c.fingerprint === fp));
+}
+
+function persistChatEntry(fp, entry) {
+  if (!fp || !isHistoryEnabled() || !isSavedContactFp(fp)) return;
+  appendHistoryEntry(fp, entry).catch(() => {});
+}
+
+function renderHistoryEntry(entry, { container, fp, historyOnly = false, scroll = false } = {}) {
+  if (!entry || !container) return;
+  const opts = { id: entry.id || null, ts: entry.ts || null, container, fp, historyOnly, scroll };
+  if (entry.t === 'm' && typeof entry.text === 'string') {
+    addChatMsg(entry.text, Boolean(entry.out), opts);
+  } else if (entry.t === 'f' && typeof entry.b64 === 'string') {
+    try {
+      const bytes = fromB64(entry.b64);
+      addFileMsg({ name: entry.name || 'file', mime: entry.mime || 'application/octet-stream', bytes }, Boolean(entry.out), opts);
+    } catch { /* base64 corrotto */ }
+  }
+}
+
+function attachMessageDelete(div, { id = null, outgoing = false, fp = null, historyOnly = false } = {}) {
   if (id) div.dataset.msgId = id;
   div.dataset.msgOut = outgoing ? '1' : '0';
 
   const promptDelete = async () => {
-    const promptKey = (outgoing && id && activeConn?.channel && !activeConn.gone)
-      ? 'chat.delOutConfirm'
-      : 'chat.delInConfirm';
+    const canSyncRemote = !historyOnly && outgoing && id && activeConn?.channel && !activeConn.gone;
+    const promptKey = canSyncRemote ? 'chat.delOutConfirm' : 'chat.delInConfirm';
     if (!(await confirmModal(t(promptKey), { danger: true, okText: t('chat.delBtn') }))) return;
     removeChatElement(div);
-    if (outgoing && id && activeConn?.channel && !activeConn.gone && activeConn.channel.readyState === 'open') {
+    const targetFp = fp || activeConn?.peerFingerprint;
+    if (id && targetFp && isSavedContactFp(targetFp)) {
+      deleteHistoryEntry(targetFp, id).catch(() => {});
+    }
+    if (canSyncRemote && activeConn.channel.readyState === 'open') {
       sendEncryptedPayload(JSON.stringify({ k: 'del', id })).catch(() => {});
+    }
+    if (historyOnly && $('history-log') && !$('history-log').querySelector('.msg:not(.system)')) {
+      clearLogElements($('history-log'));
+      addSystemMsg(t('history.empty', { alias: activeHistoryContact?.alias || '' }), $('history-log'));
     }
   };
 
@@ -836,22 +912,22 @@ function attachMessageDelete(div, { id = null, outgoing = false } = {}) {
   });
 }
 
-function addChatMsg(text, outgoing, { id = null, ttlSec = 0 } = {}) {
+function addChatMsg(text, outgoing, { id = null, ttlSec = 0, ts = null, container = $('chat-log'), fp = null, historyOnly = false, scroll = true } = {}) {
   const div = document.createElement('div');
   div.className = 'msg ' + (outgoing ? 'out' : 'in');
   div.textContent = text; // SEMPRE textContent: mai innerHTML
   const meta = document.createElement('span');
   meta.className = 'meta';
-  meta.textContent = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
+  meta.textContent = new Date(ts || Date.now()).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
     + (ttlSec > 0 ? ' · ⏱' + ttlSec + 's' : '');
   div.appendChild(meta);
-  attachMessageDelete(div, { id, outgoing });
-  $('chat-log').appendChild(div);
-  $('chat-log').scrollTop = $('chat-log').scrollHeight;
-  if (ttlSec > 0) setTimeout(() => removeChatElement(div), ttlSec * 1000);
+  attachMessageDelete(div, { id, outgoing, fp, historyOnly });
+  container.appendChild(div);
+  if (scroll) container.scrollTop = container.scrollHeight;
+  if (!historyOnly && ttlSec > 0) setTimeout(() => removeChatElement(div), ttlSec * 1000);
 }
 
-function addFileMsg({ name, mime, bytes }, outgoing, { id = null, ttlSec = 0 } = {}) {
+function addFileMsg({ name, mime, bytes }, outgoing, { id = null, ttlSec = 0, ts = null, container = $('chat-log'), fp = null, historyOnly = false, scroll = true } = {}) {
   const div = document.createElement('div');
   div.className = 'msg ' + (outgoing ? 'out' : 'in');
   const label = document.createElement('div');
@@ -875,13 +951,13 @@ function addFileMsg({ name, mime, bytes }, outgoing, { id = null, ttlSec = 0 } =
   }
   const meta = document.createElement('span');
   meta.className = 'meta';
-  meta.textContent = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
+  meta.textContent = new Date(ts || Date.now()).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
     + (ttlSec > 0 ? ' · ⏱' + ttlSec + 's' : '');
   div.appendChild(meta);
-  attachMessageDelete(div, { id, outgoing });
-  $('chat-log').appendChild(div);
-  $('chat-log').scrollTop = $('chat-log').scrollHeight;
-  if (ttlSec > 0) setTimeout(() => removeChatElement(div), ttlSec * 1000);
+  attachMessageDelete(div, { id, outgoing, fp, historyOnly });
+  container.appendChild(div);
+  if (scroll) container.scrollTop = container.scrollHeight;
+  if (!historyOnly && ttlSec > 0) setTimeout(() => removeChatElement(div), ttlSec * 1000);
 }
 
 /* ---------- allegato in attesa & invio/ricezione ---------- */
@@ -944,6 +1020,12 @@ $('form-compose').addEventListener('submit', async (e) => {
       }
       await sendEncryptedPayload(JSON.stringify({ k: 'file-end', id: fileId, ttl }));
       addFileMsg(prep, true, { id: fileId, ttlSec: ttl });
+      if (!ttl && prep.bytes.length <= MAX_HISTORY_FILE_BYTES) {
+        persistChatEntry(activeConn.peerFingerprint, {
+          id: fileId, t: 'f', out: true, ts: Date.now(),
+          name: prep.name, mime: prep.mime, size: prep.bytes.length, b64: toB64(prep.bytes),
+        });
+      }
     } catch (err) {
       toast(t('chat.fileFailed', { err: errMsg(err) }), 5000);
     }
@@ -953,6 +1035,11 @@ $('form-compose').addEventListener('submit', async (e) => {
     try {
       await sendEncryptedPayload(JSON.stringify({ k: 'm', id: msgId, text, ttl }));
       addChatMsg(text, true, { id: msgId, ttlSec: ttl });
+      if (!ttl) {
+        persistChatEntry(activeConn.peerFingerprint, {
+          id: msgId, t: 'm', out: true, ts: Date.now(), text,
+        });
+      }
     } catch (err) {
       if (!$('input-message').value) $('input-message').value = text;
       toast(t('chat.sendFailed', { err: errMsg(err) }));
@@ -1046,13 +1133,24 @@ async function handleDecryptedMessage(pt, channel) {
     }
     if (msg.k === 'm' && typeof msg.text === 'string') {
       const ttl = Number.isFinite(msg.ttl) ? Math.max(0, msg.ttl) : chatTtlSec;
-      const msgId = typeof msg.id === 'string' && /^[a-f0-9]{16}$/i.test(msg.id) ? msg.id.toLowerCase() : null;
+      const msgId = typeof msg.id === 'string' && /^[a-f0-9]{16}$/i.test(msg.id)
+        ? msg.id.toLowerCase()
+        : toHex(crypto.getRandomValues(new Uint8Array(8)));
       addChatMsg(msg.text, false, { id: msgId, ttlSec: ttl });
+      if (!ttl) {
+        persistChatEntry(activeConn?.peerFingerprint, {
+          id: msgId, t: 'm', out: false, ts: Date.now(), text: msg.text,
+        });
+      }
       return;
     }
     if (msg.k === 'del' && typeof msg.id === 'string' && /^[a-f0-9]{16}$/i.test(msg.id)) {
-      const target = $('chat-log')?.querySelector(`[data-msg-id="${msg.id.toLowerCase()}"][data-msg-out="0"]`);
+      const delId = msg.id.toLowerCase();
+      const target = $('chat-log')?.querySelector(`[data-msg-id="${delId}"][data-msg-out="0"]`);
       if (target) removeChatElement(target);
+      if (activeConn?.peerFingerprint && isSavedContactFp(activeConn.peerFingerprint)) {
+        deleteHistoryEntry(activeConn.peerFingerprint, delId).catch(() => {});
+      }
       return;
     }
     if (msg.k === 'wake' && typeof msg.url === 'string' && typeof msg.token === 'string'
@@ -1104,8 +1202,16 @@ async function handleDecryptedMessage(pt, channel) {
       if (!rec || rec.got !== rec.total) return;
       const bytes = reassembleChunks(rec.chunks, rec.total);
       const ttl = Number.isFinite(msg.ttl) ? Math.max(0, msg.ttl) : chatTtlSec;
-      const fileId = /^[a-f0-9]{16}$/i.test(msg.id) ? msg.id.toLowerCase() : null;
+      const fileId = /^[a-f0-9]{16}$/i.test(msg.id)
+        ? msg.id.toLowerCase()
+        : toHex(crypto.getRandomValues(new Uint8Array(8)));
       addFileMsg({ name: rec.name, mime: rec.mime, bytes }, false, { id: fileId, ttlSec: ttl });
+      if (!ttl && bytes.length <= MAX_HISTORY_FILE_BYTES) {
+        persistChatEntry(activeConn?.peerFingerprint, {
+          id: fileId, t: 'f', out: false, ts: Date.now(),
+          name: rec.name, mime: rec.mime, size: bytes.length, b64: toB64(bytes),
+        });
+      }
       return;
     }
   }
@@ -1182,6 +1288,7 @@ $('btn-settings').addEventListener('click', () => {
   $('select-transport').value = getTransportMode();
   $('input-relay-url').value = localStorage.getItem(RELAY_KEY) || '';
   $('input-ice-servers').value = localStorage.getItem(ICE_KEY) || '';
+  if ($('toggle-history')) $('toggle-history').checked = isHistoryEnabled();
   $('toggle-ring').checked = ringEnabled();
   refreshNotifyState();
   refreshPushUI();
@@ -1281,8 +1388,11 @@ $('menu-disconnect').addEventListener('click', async () => {
 });
 $('menu-wipe-chat').addEventListener('click', () => {
   closeMenu();
-  $('chat-log').textContent = '';
+  clearLogElements($('chat-log'));
   addSystemMsg(t('chat.wiped'));
+  if (activeConn?.peerFingerprint && isSavedContactFp(activeConn.peerFingerprint)) {
+    clearContactHistory(activeConn.peerFingerprint).catch(() => {});
+  }
 });
 
 /* ---------- contatti salvati ---------- */
@@ -1324,6 +1434,7 @@ function saveContact({ alias, fingerprint, pk, ecdhPub, wake, wakeCapHash }, { q
   }
 }
 function renderContacts() {
+  const seq = ++contactsRenderSeq;
   const list = loadContacts();
   const empty = $('contacts-empty');
   const ul = $('contacts-list');
@@ -1342,10 +1453,20 @@ function renderContacts() {
   for (const c of list) {
     const li = document.createElement('li');
     li.className = 'contact-item';
+    const header = document.createElement('div');
+    header.className = 'contact-header';
     const name = document.createElement('div');
     name.className = 'name';
     name.textContent = c.alias + (c.verified ? ' ✓' : '');
     if (c.verified) name.title = t('contacts.verifiedBadge');
+    const rev = document.createElement('button');
+    rev.type = 'button';
+    rev.className = 'contact-history-btn';
+    rev.textContent = '↺';
+    rev.disabled = true;
+    rev.setAttribute('aria-label', t('history.btnEmpty'));
+    rev.title = t('history.btnEmpty');
+    header.append(name, rev);
     const fp = document.createElement('div');
     fp.className = 'fp';
     fp.textContent = t('home.fpLabel', { fp: c.fingerprint.slice(0, 16) + '…' + c.fingerprint.slice(-16) });
@@ -1365,6 +1486,7 @@ function renderContacts() {
     del.onclick = () => {
       const l = loadContacts().filter((x) => x.fingerprint !== c.fingerprint);
       saveContacts(l);
+      clearContactHistory(c.fingerprint).catch(() => {});
       unregisterContactPush({ identity, contact: c }).catch(() => {});
       if (c.wakeCapHash) {
         const cfg = loadPushConfig();
@@ -1379,10 +1501,64 @@ function renderContacts() {
       restartRinging();
     };
     actions.append(open, del);
-    li.append(name, fp, actions);
+    li.append(header, fp, actions);
     ul.appendChild(li);
+    hasContactHistory(c.fingerprint).then((has) => {
+      if (seq !== contactsRenderSeq || !rev.isConnected) return;
+      rev.disabled = !has;
+      rev.classList.toggle('has-history', has);
+      const label = has ? t('history.btnTitle') : t('history.btnEmpty');
+      rev.title = label;
+      rev.setAttribute('aria-label', label);
+      rev.onclick = has ? () => openContactHistory(c) : null;
+    }).catch(() => {});
   }
 }
+
+async function openContactHistory(contact) {
+  if (!contact?.fingerprint) return;
+  activeHistoryContact = contact;
+  $('history-peer-name').textContent = contact.alias;
+  $('history-peer-sub').textContent = t('history.sub');
+  const log = $('history-log');
+  clearLogElements(log);
+  const callBtn = $('btn-history-call');
+  if (callBtn) callBtn.disabled = !contact.ecdhPub;
+  showScreen('screen-history');
+  try {
+    const entries = await loadContactHistory(contact.fingerprint);
+    if (activeHistoryContact?.fingerprint !== contact.fingerprint) return;
+    if (!entries.length) {
+      addSystemMsg(t('history.empty', { alias: contact.alias }), log);
+      return;
+    }
+    for (const entry of entries) {
+      renderHistoryEntry(entry, { container: log, fp: contact.fingerprint, historyOnly: true, scroll: false });
+    }
+    log.scrollTop = log.scrollHeight;
+  } catch {
+    if (activeHistoryContact?.fingerprint === contact.fingerprint) {
+      addSystemMsg(t('history.empty', { alias: contact.alias }), log);
+    }
+  }
+}
+
+$('btn-history-clear').addEventListener('click', async () => {
+  const c = activeHistoryContact;
+  if (!c) return;
+  if (!(await confirmModal(t('history.clearConfirm', { alias: c.alias }), { danger: true }))) return;
+  await clearContactHistory(c.fingerprint);
+  clearLogElements($('history-log'));
+  addSystemMsg(t('history.empty', { alias: c.alias }), $('history-log'));
+  toast(t('history.cleared'));
+  renderContacts();
+});
+
+$('btn-history-call').addEventListener('click', () => {
+  const c = activeHistoryContact;
+  if (c?.ecdhPub) startCall(c);
+  else { renderContacts(); showScreen('screen-contacts'); }
+});
 $('btn-contacts').addEventListener('click', () => { renderContacts(); showScreen('screen-contacts'); });
 $('menu-save-contact').addEventListener('click', () => {
   if (!activeConn?.peerAlias) return toast(t('contacts.noneActive'));
@@ -1946,6 +2122,7 @@ $('btn-wipe').addEventListener('click', async () => {
   await dbWipeAll();
   contactsCache = [];
   try {
+    localStorage.removeItem(HISTORY_KEY);
     for (const k of Object.keys(localStorage)) if (k.startsWith('urielchat-')) localStorage.removeItem(k);
   } catch { /* storage bloccato */ }
   try {
@@ -1972,7 +2149,9 @@ onLangChange(() => {
   refreshNotifyState();
   refreshPushUI();
   probeRelay($('input-relay-url').value.trim());
+  if ($('toggle-history')) $('toggle-history').checked = isHistoryEnabled();
   renderContacts();
+  if (activeHistoryContact) $('history-peer-sub').textContent = t('history.sub');
   refreshVerifyState();
   if ($('menu-ttl')) $('menu-ttl').textContent = t('chat.ttlMenu', { val: chatTtlSec ? chatTtlSec + 's' : 'Off' });
   if (activeConn?.session && !activeConn.gone) setConnStatus('ok', connLabel());

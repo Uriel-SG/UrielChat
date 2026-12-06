@@ -86,6 +86,26 @@ test('due contatti salvati si collegano senza QR e si scambiano un messaggio', a
   await bob.page.click('#form-compose button[type="submit"]');
   await expect(alice.page.locator('#chat-log')).toContainText('ricevuto-forte-e-chiaro', { timeout: 20000 });
 
+  // chiudi chat su Alice -> rewind blu cliccabile nella scheda del contatto -> apre cronologia cifrata e la svuota
+  await alice.page.click('#btn-chat-back');
+  await expect(alice.page.locator('#screen-home')).toHaveClass(/active/);
+  await alice.page.click('#btn-contacts');
+  const rewindBtn = alice.page.locator('.contact-item .contact-history-btn');
+  await expect(rewindBtn).toHaveClass(/has-history/, { timeout: 10000 });
+  await expect(rewindBtn).toBeEnabled();
+  await rewindBtn.click();
+  await expect(alice.page.locator('#screen-history')).toHaveClass(/active/);
+  await expect(alice.page.locator('#history-peer-name')).toHaveText('Bob');
+  await expect(alice.page.locator('#history-log')).toContainText('segreto-p2p-42');
+  await expect(alice.page.locator('#history-log')).toContainText('ricevuto-forte-e-chiaro');
+
+  await alice.page.click('#btn-history-clear');
+  await alice.page.click('#uc-modal-ok');
+  await expect(alice.page.locator('#history-log')).not.toContainText('segreto-p2p-42');
+  await alice.page.click('#screen-history .btn-back');
+  await expect(alice.page.locator('#screen-contacts')).toHaveClass(/active/);
+  await expect(alice.page.locator('.contact-item .contact-history-btn')).toBeDisabled();
+
   await alice.context.close();
   await bob.context.close();
 });
@@ -99,6 +119,7 @@ test('contatto senza chiave di scambio: "Collegati" è disattivato (serve un QR 
   });
   await page.click('#btn-contacts');
   await expect(page.locator('.contact-item button:text-is("Collegati")')).toBeDisabled();
+  await expect(page.locator('.contact-item .contact-history-btn')).toBeDisabled();
   await expect(page.locator('#screen-call')).not.toHaveClass(/active/);
 });
 

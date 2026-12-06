@@ -1,0 +1,134 @@
+import { dbGet, dbPut, dbDelete } from './db.js';
+import { enc, dec } from '../crypto/util.js';
+
+export const HISTORY_KEY = 'uriel.history';
+export const MAX_HISTORY_FILE_BYTES = 1500000;
+const MAX_ENTRIES_PER_CONTACT = 200;
+const KEY_ID = 'history-key';
+
+let keyPromise = null;
+const writeQueue = new Map();
+
+function b64Encode(bytes) {
+  let s = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    s += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(s);
+}
+
+function b64Decode(str) {
+  const bin = atob(str);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+export function isHistoryEnabled() {
+  try {
+    return localStorage.getItem(HISTORY_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export function setHistoryEnabled(enabled) {
+  try {
+    localStorage.setItem(HISTORY_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage restriction
+  }
+}
+
+async function getHistoryKey(create = false) {
+  if (!keyPromise) {
+    keyPromise = dbGet('identity', KEY_ID).catch(() => null);
+  }
+  let key = await keyPromise;
+  if (key) return key;
+  if (!create) return null;
+  key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  await dbPut('identity', key, KEY_ID);
+  keyPromise = Promise.resolve(key);
+  return key;
+}
+
+function queueContactOp(fp, fn) {
+  const prev = writeQueue.get(fp) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  writeQueue.set(fp, next);
+  return next.finally(() => {
+    if (writeQueue.get(fp) === next) writeQueue.delete(fp);
+  });
+}
+
+async function readEntriesUnlocked(fp) {
+  if (!fp) return [];
+  const rec = await dbGet('history', fp);
+  if (!rec || !rec.iv || !rec.ct) return [];
+  const key = await getHistoryKey(false);
+  if (!key) return [];
+  try {
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64Decode(rec.iv) }, key, b64Decode(rec.ct));
+    const parsed = JSON.parse(dec.decode(new Uint8Array(pt)));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeEntriesUnlocked(fp, entries) {
+  if (!fp) return;
+  if (!entries.length) {
+    await dbDelete('history', fp);
+    return;
+  }
+  const key = await getHistoryKey(true);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const payload = enc.encode(JSON.stringify(entries.slice(-MAX_ENTRIES_PER_CONTACT)));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, payload);
+  await dbPut('history', { iv: b64Encode(iv), ct: b64Encode(new Uint8Array(ct)) }, fp);
+}
+
+export async function hasContactHistory(fp) {
+  if (!fp) return false;
+  const rec = await dbGet('history', fp);
+  return !!(rec && rec.iv && rec.ct);
+}
+
+export async function loadContactHistory(fp) {
+  if (!fp) return [];
+  return queueContactOp(fp, () => readEntriesUnlocked(fp));
+}
+
+export async function appendHistoryEntry(fp, entry) {
+  if (!fp || !entry || !entry.id) return false;
+  if (!isHistoryEnabled()) return false;
+  if (entry.t === 'f' && (!entry.b64 || (entry.size && entry.size > MAX_HISTORY_FILE_BYTES))) {
+    return false;
+  }
+  return queueContactOp(fp, async () => {
+    const list = await readEntriesUnlocked(fp);
+    if (list.some((item) => item.id === entry.id)) return true;
+    list.push(entry);
+    await writeEntriesUnlocked(fp, list);
+    return true;
+  });
+}
+
+export async function deleteHistoryEntry(fp, id) {
+  if (!fp || !id) return false;
+  return queueContactOp(fp, async () => {
+    const list = await readEntriesUnlocked(fp);
+    const next = list.filter((item) => item.id !== id);
+    if (next.length === list.length) return false;
+    await writeEntriesUnlocked(fp, next);
+    return true;
+  });
+}
+
+export async function clearContactHistory(fp) {
+  if (!fp) return;
+  return queueContactOp(fp, () => dbDelete('history', fp));
+}
