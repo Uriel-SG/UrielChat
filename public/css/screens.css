@@ -4,6 +4,13 @@
 
 .screen { display: none; }
 .screen.active { display: flex; flex-direction: column; min-height: 100dvh; height: 100%; }
+#screen-chat.active {
+  position: fixed;
+  inset: 0;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
 
 /* ---------- app bar & chat bar ---------- */
 
@@ -361,7 +368,9 @@
 
 .chat-log {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: 14px max(12px, calc((100% - 720px) / 2)) 8px;
   display: flex;
   flex-direction: column;

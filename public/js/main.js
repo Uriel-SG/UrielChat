@@ -47,9 +47,31 @@ if (window.top !== window.self) {
 
 const $ = (id) => document.getElementById(id);
 
+function syncChatViewport() {
+  const chat = $('screen-chat');
+  if (!chat) return;
+  if (!chat.classList.contains('active')) {
+    chat.style.height = '';
+    return;
+  }
+  const vv = window.visualViewport;
+  if (vv) chat.style.height = Math.round(vv.height) + 'px';
+  window.scrollTo(0, 0);
+}
+
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncChatViewport);
+  window.visualViewport.addEventListener('scroll', syncChatViewport);
+}
+
 function showScreen(id) {
+  if (document.activeElement && document.activeElement !== document.body) {
+    try { document.activeElement.blur?.(); } catch {}
+  }
   document.querySelectorAll('.screen').forEach((s) => s.classList.remove('active'));
   $(id).classList.add('active');
+  window.scrollTo(0, 0);
+  syncChatViewport();
   // privacy: una fotocamera vive SOLO sulla sua schermata (prima restava
   // accesa tornando indietro da "Unisciti" con la freccia)
   if (id !== 'screen-join') stopCamera($('camera-preview'));
@@ -159,8 +181,10 @@ const IGNORE_MS = 5 * 60000;    // dopo "Ignora" niente banner da quel contatto 
 const STUN_KEY = 'urielchat-stun-v1';
 const ICE_KEY = 'urielchat-ice-v1';
 const TRANSPORT_KEY = 'urielchat-transport-v1';
+const DEFAULT_PUSH_URL = 'https://wake.urielsec.com';
+const DEFAULT_PUSH_VAPID = 'BFwT0Gmymv-ZDSWlxUTb3hO35Ls_7w5qHdXCKsqBTL7L4NkRxuSYVLIintc4rrkwY6HqklaX92UxfxpYerjrvPc';
 function useStun() { return $('toggle-stun').checked; }
-try { $('toggle-stun').checked = localStorage.getItem(STUN_KEY) === '1'; } catch { /* storage bloccato */ }
+try { $('toggle-stun').checked = localStorage.getItem(STUN_KEY) !== '0'; } catch { /* storage bloccato */ }
 $('toggle-stun').addEventListener('change', () => {
   try { localStorage.setItem(STUN_KEY, $('toggle-stun').checked ? '1' : '0'); } catch { /* storage bloccato */ }
 });
@@ -1694,14 +1718,18 @@ $('input-push-admin').addEventListener('change', () => {
 
 $('toggle-push').addEventListener('change', async () => {
   const on = $('toggle-push').checked;
-  const url = $('input-push-url').value.trim();
-  const vapid = $('input-push-vapid').value.trim();
+  let url = $('input-push-url').value.trim();
+  let vapid = $('input-push-vapid').value.trim();
   const adminSecret = $('input-push-admin').value.trim();
   if (!on) {
     try { await disablePush({ url, adminSecret, identity, contacts: loadContacts() }); toast(t('settings.pushOffToast')); }
     catch (err) { toast(t('settings.pushOffErr', { err: errMsg(err) }), 6000); }
     await refreshPushUI();
     return;
+  }
+  if (!url && !vapid) {
+    url = DEFAULT_PUSH_URL;
+    vapid = DEFAULT_PUSH_VAPID;
   }
   try {
     const out = await enablePush({ url, vapid, adminSecret, identity, contacts: loadContacts() });

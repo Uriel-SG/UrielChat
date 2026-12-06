@@ -4,8 +4,6 @@ name: Deploy su GitHub Pages
 # worker, test e certificati locali non vanno online).
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:

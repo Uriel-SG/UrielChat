@@ -78,12 +78,12 @@ test('wipe: spariscono anche contatti e impostazioni, non solo le chiavi', async
 test('STUN: la scelta resta dopo il ricaricamento', async ({ page }) => {
   await onboard(page, 'Stun');
   await page.click('#btn-settings');
-  await expect(page.locator('#toggle-stun')).not.toBeChecked();
-  await page.locator('#toggle-stun').check({ force: true });
+  await expect(page.locator('#toggle-stun')).toBeChecked();
+  await page.locator('#toggle-stun').uncheck({ force: true });
   await page.reload({ force: true });
   await expect(page.locator('#screen-home')).toHaveClass(/active/);
   await page.click('#btn-settings');
-  await expect(page.locator('#toggle-stun')).toBeChecked();
+  await expect(page.locator('#toggle-stun')).not.toBeChecked();
 });
 
 test('indietro da "Unisciti": la fotocamera si spegne', async ({ page }) => {

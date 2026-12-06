@@ -1,6 +1,10 @@
 name = "urielchat-node"
 main = "src/node.mjs"
 compatibility_date = "2024-09-01"
+workers_dev = false
+routes = [
+  { pattern = "wake.urielsec.com", custom_domain = true }
+]
 
 # Nodo unificato production-ready su Cloudflare Durable Objects (SQLite + WebSocket Hibernation)
 # Unisce Rendezvous coerente globalmente + Federated BYO-Wake Push.
@@ -12,7 +16,7 @@ compatibility_date = "2024-09-01"
 #   npx wrangler secret put ADMIN_SECRET      -c wrangler.node.toml   # protegge /wake/register
 
 [vars]
-POW_BITS = "12"
+POW_BITS = "14"
 
 [[durable_objects.bindings]]
 name = "ROOMS"

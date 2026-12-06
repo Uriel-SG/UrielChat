@@ -260,9 +260,10 @@
       <div class="settings-group">
         <h2 data-i18n="settings.securityH">Security</h2>
         <label class="toggle-row">
-          <input id="toggle-stun" type="checkbox" />
+          <input id="toggle-stun" type="checkbox" checked />
           <span data-i18n="settings.stunLabel">Allow STUN</span>
         </label>
+        <p class="explain-small" data-i18n="settings.stunDesc">Enables P2P connections across different networks (4G/5G, separate Wi-Fi) via public STUN. Turn off for local-LAN-only mode.</p>
         <input id="input-ice-servers" type="text" placeholder="Optional custom STUN/TURN (e.g. stun:... or JSON)"
                data-i18n-placeholder="settings.icePh" spellcheck="false" autocomplete="off" />
         <p class="explain-small" data-i18n="settings.historyNote">History is never saved: chats live in memory only and vanish when you close the app. Only your identity keys and saved contacts remain on device.</p>

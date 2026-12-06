@@ -53,7 +53,7 @@ html, body {
   font-size: 16px;
   line-height: 1.48;
   -webkit-font-smoothing: antialiased;
-  overscroll-behavior: none;
+  overscroll-behavior-x: none;
 }
 
 body {
