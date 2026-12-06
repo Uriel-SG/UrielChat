@@ -5,7 +5,7 @@ import { t } from './i18n.js';
 
 const el = (id) => document.getElementById(id);
 
-function showDialog({ title, message, inputPlaceholder = null, inputType = 'text', okText = t('menu.confirm'), cancelText = t('menu.cancel'), danger = false }) {
+function showDialog({ title, message, inputPlaceholder = null, inputType = 'text', okText = t('menu.confirm'), cancelText = t('menu.cancel'), danger = false, hideCancel = false }) {
   const wrap = el('uc-modal');
   const titleEl = el('uc-modal-title');
   const msgEl = el('uc-modal-msg');
@@ -28,6 +28,7 @@ function showDialog({ title, message, inputPlaceholder = null, inputType = 'text
   }
   okBtn.textContent = okText;
   cancelBtn.textContent = cancelText;
+  cancelBtn.hidden = Boolean(hideCancel);
   okBtn.className = danger ? 'btn btn-danger' : 'btn btn-primary';
   wrap.hidden = false;
   setTimeout(() => (inputPlaceholder !== null ? inputEl : okBtn).focus(), 10);
@@ -59,4 +60,8 @@ export function confirmModal(message, opts = {}) {
 
 export function promptModal(message, opts = {}) {
   return showDialog({ message, inputPlaceholder: opts.placeholder ?? '', ...opts });
+}
+
+export function infoModal(message, opts = {}) {
+  return showDialog({ message, ...opts, inputPlaceholder: null, hideCancel: true });
 }

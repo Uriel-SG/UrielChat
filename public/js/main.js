@@ -37,7 +37,7 @@ import {
   isBiometricSupported, isBiometricEnabled, enableBiometricLock,
   unlockWithBiometric, disableBiometricLock,
 } from './store/vault.js';
-import { confirmModal, promptModal } from './ui/modal.js';
+import { confirmModal, promptModal, infoModal } from './ui/modal.js';
 import { computeAppIntegrity } from './ui/integrity.js';
 import { t, setLang, applyI18n, onLangChange } from './ui/i18n.js';
 
@@ -2116,7 +2116,7 @@ $('btn-install').addEventListener('click', async () => {
     refreshInstallButton();
     return;
   }
-  toast(t('pwa.iosHint'), 7000);
+  await infoModal(t('pwa.iosSteps'), { title: t('pwa.iosTitle'), okText: t('pwa.iosOk') });
 });
 refreshInstallButton();
 
