@@ -3,8 +3,9 @@
    ============================================================ */
 
 .screen { display: none; }
-.screen.active { display: flex; flex-direction: column; min-height: 100dvh; height: 100%; }
-#screen-chat.active {
+.screen.active { display: flex; flex-direction: column; min-height: -webkit-fill-available; min-height: 100dvh; height: 100%; }
+#screen-chat.active,
+#screen-history.active {
   position: fixed;
   inset: 0;
   height: 100dvh;
@@ -19,7 +20,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: calc(10px + var(--sat)) max(12px, calc((100% - 720px) / 2)) 10px;
+  padding: calc(10px + var(--sat)) max(12px, var(--sar), calc((100% - 720px) / 2)) 10px max(12px, var(--sal), calc((100% - 720px) / 2));
   border-bottom: 1px solid var(--line);
   background: rgba(5, 8, 15, 0.8);
   backdrop-filter: blur(12px);
@@ -73,6 +74,11 @@
   text-align: center;
   gap: 14px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+#screen-onboarding .center-card,
+#screen-lock .center-card {
+  padding-top: calc(22px + var(--sat));
 }
 .center-card > * { flex-shrink: 0; }
 .logo-big,
@@ -312,6 +318,7 @@
   flex-direction: column;
   gap: 12px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 .join-step { text-align: center; }
 .step-title { font-family: var(--display); font-size: 19px; color: #fff; margin-bottom: 4px; }
@@ -370,8 +377,9 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
-  padding: 14px max(12px, calc((100% - 720px) / 2)) 8px;
+  padding: 14px max(12px, var(--sar), calc((100% - 720px) / 2)) 8px max(12px, var(--sal), calc((100% - 720px) / 2));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -385,6 +393,9 @@
   white-space: pre-wrap;
 }
 .msg.in, .msg.out { -webkit-touch-callout: none; }
+@media (hover: none) and (pointer: coarse) {
+  .msg.in, .msg.out { -webkit-user-select: none; user-select: none; }
+}
 .msg.in img { -webkit-touch-callout: none; user-select: none; }
 .msg.in {
   align-self: flex-start;
@@ -427,7 +438,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px max(12px, calc((100% - 720px) / 2));
+  padding: 8px max(12px, var(--sar), calc((100% - 720px) / 2)) 8px max(12px, var(--sal), calc((100% - 720px) / 2));
   border-top: 1px solid var(--line);
   background: rgba(12, 19, 34, 0.94);
   backdrop-filter: blur(12px);
@@ -462,7 +473,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px max(12px, calc((100% - 720px) / 2)) calc(12px + var(--sab));
+  padding: 10px max(12px, var(--sar), calc((100% - 720px) / 2)) calc(12px + var(--sab)) max(12px, var(--sal), calc((100% - 720px) / 2));
   border-top: 1px solid var(--line);
   background: rgba(5, 8, 15, 0.88);
   backdrop-filter: blur(12px);
@@ -520,6 +531,7 @@
   flex: 1;
   padding: 16px 16px calc(30px + var(--sab));
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -583,6 +595,7 @@
   width: 100%;
   margin: 0 auto;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 .contacts-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; }
 .contact-item {
@@ -638,7 +651,7 @@
 .contact-item .contact-actions button { flex: 1; font-size: 12px; padding: 8px 10px; min-height: 40px; }
 
 .history-footer {
-  padding: 10px 14px calc(10px + var(--sab));
+  padding: 10px max(14px, var(--sar)) calc(10px + var(--sab)) max(14px, var(--sal));
   border-top: 1px solid var(--line);
   background: var(--bg-elev);
   backdrop-filter: blur(12px);

@@ -52,15 +52,60 @@ if (window.top !== window.self) {
 
 const $ = (id) => document.getElementById(id);
 
-function syncChatViewport() {
-  const chat = $('screen-chat');
-  if (!chat) return;
-  if (!chat.classList.contains('active')) {
-    chat.style.height = '';
-    return;
+function isIosDevice() {
+  return /iphone|ipad|ipod/i.test(navigator.userAgent || '')
+    || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* fallback per gesture iOS/Safari */ }
   }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand?.('copy') === true;
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+let lastViewportHeight = 0;
+
+function syncChatViewport() {
   const vv = window.visualViewport;
-  if (vv) chat.style.height = Math.round(vv.height) + 'px';
+  const h = vv ? Math.round(vv.height) : window.innerHeight;
+  const top = vv ? Math.round(vv.offsetTop) : 0;
+  for (const id of ['screen-chat', 'screen-history']) {
+    const el = $(id);
+    if (!el) continue;
+    if (!el.classList.contains('active')) {
+      el.style.height = '';
+      el.style.top = '';
+      continue;
+    }
+    if (vv) {
+      el.style.height = h + 'px';
+      el.style.top = top + 'px';
+    }
+  }
+  if ($('screen-chat')?.classList.contains('active') && lastViewportHeight && h < lastViewportHeight - 40) {
+    const log = $('chat-log');
+    if (log) log.scrollTop = log.scrollHeight;
+  }
+  lastViewportHeight = h;
   window.scrollTo(0, 0);
 }
 
@@ -68,6 +113,7 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener('resize', syncChatViewport);
   window.visualViewport.addEventListener('scroll', syncChatViewport);
 }
+$('input-message')?.addEventListener('blur', () => { setTimeout(syncChatViewport, 60); });
 
 function showScreen(id) {
   if (document.activeElement && document.activeElement !== document.body) {
@@ -295,25 +341,18 @@ $('btn-host').addEventListener('click', async () => {
     watchIce(conn.pc, () => Boolean(activeConn?.session));
 
     $('btn-copy-invite').onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(conn.invite);
-        toast(t('host.copied'));
-      } catch {
-        toast(t('host.copyFail'));
-      }
+      if (await copyTextToClipboard(conn.invite)) toast(t('host.copied'));
+      else toast(t('host.copyFail'));
     };
     $('btn-share-invite').onclick = async () => {
       if (navigator.share) {
         try {
           await navigator.share({ title: t('host.shareTitle'), text: conn.invite });
         } catch { /* condivisione annullata */ }
+      } else if (await copyTextToClipboard(conn.invite)) {
+        toast(t('host.shareFallback'));
       } else {
-        try {
-          await navigator.clipboard.writeText(conn.invite);
-          toast(t('host.shareFallback'));
-        } catch {
-          toast(t('host.shareUnsupported'));
-        }
+        toast(t('host.shareUnsupported'));
       }
     };
 
@@ -611,24 +650,17 @@ async function acceptInvite(inviteText) {
     accepting = false;
 
     $('btn-copy-invite').onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(conn.answerInvite);
-        toast(t('host.respCopied'));
-      } catch {
-        toast(t('host.copyFail'));
-      }
+      if (await copyTextToClipboard(conn.answerInvite)) toast(t('host.respCopied'));
+      else toast(t('host.copyFail'));
     };
     $('btn-share-invite').onclick = async () => {
       if (navigator.share) {
         try { await navigator.share({ title: t('host.shareRespTitle'), text: conn.answerInvite }); }
         catch { /* condivisione annullata */ }
+      } else if (await copyTextToClipboard(conn.answerInvite)) {
+        toast(t('host.shareRespFallback'));
       } else {
-        try {
-          await navigator.clipboard.writeText(conn.answerInvite);
-          toast(t('host.shareRespFallback'));
-        } catch {
-          toast(t('host.shareUnsupported'));
-        }
+        toast(t('host.shareUnsupported'));
       }
     };
 
@@ -1765,6 +1797,11 @@ document.addEventListener('visibilitychange', () => {
   if (callKick) { try { callKick(); } catch { /* best effort */ } }
   repairRinging();
 });
+window.addEventListener('pageshow', (e) => {
+  if (!e.persisted) return;
+  syncChatViewport();
+  repairRinging();
+});
 window.addEventListener('online', () => {
   if (callKick) { try { callKick(); } catch { /* best effort */ } }
   repairRinging();
@@ -1829,7 +1866,9 @@ $('btn-ring-ignore').addEventListener('click', () => {
 async function refreshNotifyState() {
   const el = $('notify-state');
   if (!('Notification' in window)) {
-    el.textContent = t('settings.notifyUnsupported');
+    el.textContent = (isIosDevice() && !isStandalone())
+      ? t('settings.notifyIosInstall')
+      : t('settings.notifyUnsupported');
     return;
   }
   const stato = Notification.permission;
@@ -1839,7 +1878,10 @@ async function refreshNotifyState() {
 }
 
 $('btn-notify-permission').addEventListener('click', async () => {
-  if (!('Notification' in window)) { toast(t('settings.notifyToastNo')); return; }
+  if (!('Notification' in window)) {
+    toast(t((isIosDevice() && !isStandalone()) ? 'settings.notifyIosInstall' : 'settings.notifyToastNo'), 6000);
+    return;
+  }
   try { await Notification.requestPermission(); } catch { /* negato */ }
   await refreshNotifyState();
   if (Notification.permission === 'granted') toast(t('settings.notifyToastOk'));
@@ -1959,9 +2001,12 @@ async function refreshPushUI() {
   $('toggle-push').checked = cfg.on;
   if (!pushSupported()) {
     $('toggle-push').disabled = true;
-    $('push-state').textContent = t('settings.pushUnsupported');
+    $('push-state').textContent = (isIosDevice() && !isStandalone())
+      ? t('settings.pushIosInstall')
+      : t('settings.pushUnsupported');
     return;
   }
+  $('toggle-push').disabled = false;
   if (!cfg.on) {
     $('push-state').textContent = cfg.url ? t('settings.pushOffCfg') : t('settings.pushOffDef');
     return;
@@ -2049,8 +2094,7 @@ function isStandalone() {
 function refreshInstallButton() {
   const btn = $('btn-install');
   if (!btn) return;
-  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  btn.hidden = isStandalone() || (!installEvent && !ios);
+  btn.hidden = isStandalone() || (!installEvent && !isIosDevice());
 }
 
 window.addEventListener('beforeinstallprompt', (e) => {

@@ -242,6 +242,7 @@ const DICT = {
     'settings.notifyDenied': '✗ Blocked by browser: in-app banner still works (or re-enable in site settings).',
     'settings.notifyDefault': 'System notifications not enabled yet: in-app banner active.',
     'settings.notifyUnsupported': 'This browser does not support system notifications: in-app banner remains active.',
+    'settings.notifyIosInstall': 'On iPhone/iPad, install to Home Screen first (Share ⤴ → Add to Home Screen) to enable notifications.',
     'settings.notifyToastOk': 'Notifications enabled ✓',
     'settings.notifyToastNo': 'Notifications not supported by this browser',
 
@@ -254,6 +255,7 @@ const DICT = {
     'settings.pushToggle': 'Wake app even when closed (uses specified server)',
     'settings.pushDoc': 'Leave empty to use the shared community node when enabled, or enter your own Worker (worker/src/node.mjs). On iPhone/iPad it requires installing the PWA to Home Screen.',
     'settings.pushUnsupported': 'This browser does not support push notifications: in-app ring remains active.',
+    'settings.pushIosInstall': 'On iPhone/iPad, install UrielChat to Home Screen (Share ⤴ → Add to Home Screen) to enable closed-app push.',
     'settings.pushOffCfg': 'Off (server configured but unused).',
     'settings.pushOffDef': 'Off: no server, default configuration.',
     'settings.pushOnOk': '✓ Active and server reachable.',
@@ -529,6 +531,7 @@ const DICT = {
     'settings.notifyDenied': '✗ Bloccate dal browser: usa il banner in-app (o riabilita dalle impostazioni del sito).',
     'settings.notifyDefault': 'Notifiche di sistema non ancora abilitate: resta il banner in-app.',
     'settings.notifyUnsupported': 'Questo browser non supporta le notifiche di sistema: resta il banner in-app.',
+    'settings.notifyIosInstall': 'Su iPhone/iPad installa prima l\'app nella schermata Home (Condividi ⤴ → Aggiungi a Home) per abilitare le notifiche.',
     'settings.notifyToastOk': 'Notifiche attive ✓',
     'settings.notifyToastNo': 'Notifiche non supportate da questo browser',
 
@@ -541,6 +544,7 @@ const DICT = {
     'settings.pushToggle': 'Sveglia l\'app anche se è chiusa (usa il server indicato)',
     'settings.pushDoc': 'Lascia vuoto per usare il nodo condiviso all\'attivazione, oppure inserisci il tuo Worker (worker/src/node.mjs). Su iPhone/iPad richiede la PWA installata nella schermata Home.',
     'settings.pushUnsupported': 'Questo browser non supporta le notifiche push: resta lo squillo in-app.',
+    'settings.pushIosInstall': 'Su iPhone/iPad installa UrielChat nella schermata Home (Condividi ⤴ → Aggiungi a Home) per attivare le notifiche ad app chiusa.',
     'settings.pushOffCfg': 'Funzione spenta (server configurato ma non usato).',
     'settings.pushOffDef': 'Funzione spenta: nessun server, come da impostazione predefinita.',
     'settings.pushOnOk': '✓ Attiva e server raggiungibile.',

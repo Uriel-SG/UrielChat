@@ -38,6 +38,8 @@
   --mono: "Cascadia Code", "JetBrains Mono", "SF Mono", Consolas, Menlo, monospace;
   --sat: env(safe-area-inset-top, 0px);
   --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
 }
 
 * { box-sizing: border-box; }
@@ -53,6 +55,7 @@ html, body {
   font-size: 16px;
   line-height: 1.48;
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
   overscroll-behavior-x: none;
 }
 
@@ -68,6 +71,7 @@ body {
 }
 
 @media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  body { background-attachment: scroll; }
   body::before {
     content: "";
     position: fixed;
@@ -92,7 +96,9 @@ body {
 button, input, textarea, select {
   font: inherit;
   color: inherit;
+  touch-action: manipulation;
 }
+a { touch-action: manipulation; }
 
 ::selection { background: var(--steel-deep); color: #fff; }
 :focus-visible { outline: 2px solid var(--steel); outline-offset: 2px; }
@@ -219,6 +225,8 @@ input[type="text"], input[type="url"], input[type="password"], textarea, select 
   border-radius: var(--radius-sm);
   color: var(--text);
   outline: none;
+  -webkit-appearance: none;
+  appearance: none;
   transition: border-color .15s ease, box-shadow .15s ease;
 }
 input:focus, textarea:focus, select:focus {
@@ -226,6 +234,12 @@ input:focus, textarea:focus, select:focus {
   box-shadow: 0 0 0 2px var(--accent-glow);
 }
 textarea { resize: none; font-family: var(--mono); font-size: 13px; }
+@supports (-webkit-touch-callout: none) {
+  body { background-attachment: scroll; }
+  input[type="text"], input[type="url"], input[type="password"], textarea, select {
+    font-size: 16px;
+  }
+}
 
 .toggle-row {
   display: flex;
