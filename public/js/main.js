@@ -165,6 +165,7 @@ let ringStarting = false;
 let contactsCache = [];    // cache in memoria per vault cifrato/sync
 let chatTtlSec = 0;        // 0 = messaggi permanenti fino a chiusura; >0 = effimeri
 const incomingFiles = new Map();
+let pendingAttachment = null;  // { prep, previewUrl } in attesa di invio manuale
 let pendingRingContact = null; // contatto che ha squillato e attende risposta
 let installEvent = null;       // prompt di installazione PWA (Chromium)
 let waitCountdown = null;      // conto alla rovescia dell attesa in corso
@@ -639,6 +640,7 @@ function finishConnection(ready) {
   accepting = false;
   chatTtlSec = 0;
   incomingFiles.clear();
+  clearPendingAttachment();
   if ($('menu-ttl')) $('menu-ttl').textContent = t('chat.ttlMenu', { val: t('menu.cancel') === 'Cancel' ? 'Off' : 'Off' });
   activeConn = {
     ...(activeConn || {}),
@@ -762,6 +764,7 @@ function refreshVerifyState() {
 function onPeerGone(channel) {
   if (!activeConn || activeConn.channel !== channel || activeConn.gone) return;
   activeConn.gone = true;
+  clearPendingAttachment();
   setConnStatus('off', t('chat.disconnectedStatus'));
   addSystemMsg(t('chat.peerGone'));
   $('input-message').disabled = true;
@@ -788,7 +791,52 @@ function addSystemMsg(text) {
   $('chat-log').scrollTop = $('chat-log').scrollHeight;
 }
 
-function addChatMsg(text, outgoing, { ttlSec = 0 } = {}) {
+function removeChatElement(div) {
+  try { div._revokeBlob?.(); } catch {}
+  try { div.remove(); } catch {}
+}
+
+function attachMessageDelete(div, { id = null, outgoing = false } = {}) {
+  if (id) div.dataset.msgId = id;
+  div.dataset.msgOut = outgoing ? '1' : '0';
+
+  const promptDelete = async () => {
+    const promptKey = (outgoing && id && activeConn?.channel && !activeConn.gone)
+      ? 'chat.delOutConfirm'
+      : 'chat.delInConfirm';
+    if (!(await confirmModal(t(promptKey), { danger: true, okText: t('chat.delBtn') }))) return;
+    removeChatElement(div);
+    if (outgoing && id && activeConn?.channel && !activeConn.gone && activeConn.channel.readyState === 'open') {
+      sendEncryptedPayload(JSON.stringify({ k: 'del', id })).catch(() => {});
+    }
+  };
+
+  let timer = 0;
+  let startX = 0;
+  let startY = 0;
+  const cancelPress = () => { if (timer) { clearTimeout(timer); timer = 0; } };
+
+  div.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    startX = e.clientX;
+    startY = e.clientY;
+    cancelPress();
+    timer = setTimeout(() => { timer = 0; promptDelete(); }, 520);
+  });
+  div.addEventListener('pointermove', (e) => {
+    if (timer && (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10)) cancelPress();
+  });
+  div.addEventListener('pointerup', cancelPress);
+  div.addEventListener('pointercancel', cancelPress);
+  div.addEventListener('pointerleave', cancelPress);
+  div.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    cancelPress();
+    promptDelete();
+  });
+}
+
+function addChatMsg(text, outgoing, { id = null, ttlSec = 0 } = {}) {
   const div = document.createElement('div');
   div.className = 'msg ' + (outgoing ? 'out' : 'in');
   div.textContent = text; // SEMPRE textContent: mai innerHTML
@@ -797,18 +845,20 @@ function addChatMsg(text, outgoing, { ttlSec = 0 } = {}) {
   meta.textContent = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
     + (ttlSec > 0 ? ' · ⏱' + ttlSec + 's' : '');
   div.appendChild(meta);
+  attachMessageDelete(div, { id, outgoing });
   $('chat-log').appendChild(div);
   $('chat-log').scrollTop = $('chat-log').scrollHeight;
-  if (ttlSec > 0) setTimeout(() => { try { div.remove(); } catch {} }, ttlSec * 1000);
+  if (ttlSec > 0) setTimeout(() => removeChatElement(div), ttlSec * 1000);
 }
 
-function addFileMsg({ name, mime, bytes }, outgoing, { ttlSec = 0 } = {}) {
+function addFileMsg({ name, mime, bytes }, outgoing, { id = null, ttlSec = 0 } = {}) {
   const div = document.createElement('div');
   div.className = 'msg ' + (outgoing ? 'out' : 'in');
   const label = document.createElement('div');
   label.textContent = name;
   div.appendChild(label);
   const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime || 'application/octet-stream' }));
+  div._revokeBlob = () => URL.revokeObjectURL(blobUrl);
   if (mime?.startsWith('image/')) {
     const img = document.createElement('img');
     img.className = 'msg-file-img';
@@ -828,12 +878,26 @@ function addFileMsg({ name, mime, bytes }, outgoing, { ttlSec = 0 } = {}) {
   meta.textContent = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
     + (ttlSec > 0 ? ' · ⏱' + ttlSec + 's' : '');
   div.appendChild(meta);
+  attachMessageDelete(div, { id, outgoing });
   $('chat-log').appendChild(div);
   $('chat-log').scrollTop = $('chat-log').scrollHeight;
-  if (ttlSec > 0) setTimeout(() => { try { URL.revokeObjectURL(blobUrl); div.remove(); } catch {} }, ttlSec * 1000);
+  if (ttlSec > 0) setTimeout(() => removeChatElement(div), ttlSec * 1000);
 }
 
-/* ---------- invio/ricezione ---------- */
+/* ---------- allegato in attesa & invio/ricezione ---------- */
+
+function clearPendingAttachment() {
+  if (pendingAttachment?.previewUrl) {
+    try { URL.revokeObjectURL(pendingAttachment.previewUrl); } catch {}
+  }
+  pendingAttachment = null;
+  if ($('pending-attach')) $('pending-attach').hidden = true;
+  if ($('pending-attach-thumb')) { $('pending-attach-thumb').hidden = true; $('pending-attach-thumb').src = ''; }
+  if ($('pending-attach-name')) $('pending-attach-name').textContent = '';
+  if ($('pending-attach-size')) $('pending-attach-size').textContent = '';
+}
+
+$('btn-pending-clear').addEventListener('click', clearPendingAttachment);
 
 async function sendEncryptedPayload(payloadText) {
   if (!activeConn?.channel || !activeConn?.session || activeConn.gone || activeConn.channel.readyState !== 'open') {
@@ -849,20 +913,50 @@ async function sendEncryptedPayload(payloadText) {
 $('form-compose').addEventListener('submit', async (e) => {
   e.preventDefault();
   const text = $('input-message').value.trim();
-  if (!text || !activeConn?.channel || !activeConn?.session) return;
+  const staged = pendingAttachment;
+  if ((!text && !staged) || !activeConn?.channel || !activeConn?.session) return;
   if (activeConn.gone || activeConn.channel.readyState !== 'open') {
     toast(t('chat.peerGoneSend'));
     return;
   }
   // M-5: svuota PRIMA dell'await per evitare doppi invii o perdita del testo seguente
   $('input-message').value = '';
+  if (staged) {
+    pendingAttachment = null; // mantieni previewUrl solo per cleanup successivo se serve
+    if ($('pending-attach')) $('pending-attach').hidden = true;
+    if ($('pending-attach-thumb')) { $('pending-attach-thumb').hidden = true; $('pending-attach-thumb').src = ''; }
+    if ($('pending-attach-name')) $('pending-attach-name').textContent = '';
+    if ($('pending-attach-size')) $('pending-attach-size').textContent = '';
+    if (staged.previewUrl) { try { URL.revokeObjectURL(staged.previewUrl); } catch {} }
+  }
+
   const ttl = chatTtlSec;
-  try {
-    await sendEncryptedPayload(JSON.stringify({ k: 'm', text, ttl }));
-    addChatMsg(text, true, { ttlSec: ttl });
-  } catch (err) {
-    if (!$('input-message').value) $('input-message').value = text;
-    toast(t('chat.sendFailed', { err: errMsg(err) }));
+  if (staged) {
+    try {
+      const prep = staged.prep;
+      const fileId = toHex(crypto.getRandomValues(new Uint8Array(8)));
+      const chunks = chunkBytes(prep.bytes);
+      await sendEncryptedPayload(JSON.stringify({
+        k: 'file-start', id: fileId, name: prep.name, mime: prep.mime, total: prep.bytes.length, count: chunks.length,
+      }));
+      for (let i = 0; i < chunks.length; i++) {
+        await sendEncryptedPayload(JSON.stringify({ k: 'file-chunk', id: fileId, i, d: toB64(chunks[i]) }));
+      }
+      await sendEncryptedPayload(JSON.stringify({ k: 'file-end', id: fileId, ttl }));
+      addFileMsg(prep, true, { id: fileId, ttlSec: ttl });
+    } catch (err) {
+      toast(t('chat.fileFailed', { err: errMsg(err) }), 5000);
+    }
+  }
+  if (text) {
+    const msgId = toHex(crypto.getRandomValues(new Uint8Array(8)));
+    try {
+      await sendEncryptedPayload(JSON.stringify({ k: 'm', id: msgId, text, ttl }));
+      addChatMsg(text, true, { id: msgId, ttlSec: ttl });
+    } catch (err) {
+      if (!$('input-message').value) $('input-message').value = text;
+      toast(t('chat.sendFailed', { err: errMsg(err) }));
+    }
   }
 });
 
@@ -876,17 +970,21 @@ $('input-file').addEventListener('change', async () => {
   $('input-file').value = '';
   if (!file || !activeConn?.session) return;
   try {
+    clearPendingAttachment();
     const prep = await prepareOutboundFile(file);
-    const id = toHex(crypto.getRandomValues(new Uint8Array(8)));
-    const chunks = chunkBytes(prep.bytes);
-    await sendEncryptedPayload(JSON.stringify({
-      k: 'file-start', id, name: prep.name, mime: prep.mime, total: prep.bytes.length, count: chunks.length,
-    }));
-    for (let i = 0; i < chunks.length; i++) {
-      await sendEncryptedPayload(JSON.stringify({ k: 'file-chunk', id, i, d: toB64(chunks[i]) }));
+    let previewUrl = null;
+    if (prep.mime?.startsWith('image/')) {
+      previewUrl = URL.createObjectURL(new Blob([prep.bytes], { type: prep.mime }));
+      $('pending-attach-thumb').src = previewUrl;
+      $('pending-attach-thumb').hidden = false;
+    } else {
+      $('pending-attach-thumb').hidden = true;
     }
-    await sendEncryptedPayload(JSON.stringify({ k: 'file-end', id, ttl: chatTtlSec }));
-    addFileMsg(prep, true, { ttlSec: chatTtlSec });
+    $('pending-attach-name').textContent = prep.name;
+    $('pending-attach-size').textContent = Math.max(1, Math.round(prep.bytes.length / 1024)) + ' KB · ' + t('chat.attachReady');
+    pendingAttachment = { prep, previewUrl };
+    $('pending-attach').hidden = false;
+    $('input-message').focus();
   } catch (err) {
     toast(t('chat.fileFailed', { err: errMsg(err) }), 5000);
   }
@@ -948,7 +1046,13 @@ async function handleDecryptedMessage(pt, channel) {
     }
     if (msg.k === 'm' && typeof msg.text === 'string') {
       const ttl = Number.isFinite(msg.ttl) ? Math.max(0, msg.ttl) : chatTtlSec;
-      addChatMsg(msg.text, false, { ttlSec: ttl });
+      const msgId = typeof msg.id === 'string' && /^[a-f0-9]{16}$/i.test(msg.id) ? msg.id.toLowerCase() : null;
+      addChatMsg(msg.text, false, { id: msgId, ttlSec: ttl });
+      return;
+    }
+    if (msg.k === 'del' && typeof msg.id === 'string' && /^[a-f0-9]{16}$/i.test(msg.id)) {
+      const target = $('chat-log')?.querySelector(`[data-msg-id="${msg.id.toLowerCase()}"][data-msg-out="0"]`);
+      if (target) removeChatElement(target);
       return;
     }
     if (msg.k === 'wake' && typeof msg.url === 'string' && typeof msg.token === 'string'
@@ -1000,7 +1104,8 @@ async function handleDecryptedMessage(pt, channel) {
       if (!rec || rec.got !== rec.total) return;
       const bytes = reassembleChunks(rec.chunks, rec.total);
       const ttl = Number.isFinite(msg.ttl) ? Math.max(0, msg.ttl) : chatTtlSec;
-      addFileMsg({ name: rec.name, mime: rec.mime, bytes }, false, { ttlSec: ttl });
+      const fileId = /^[a-f0-9]{16}$/i.test(msg.id) ? msg.id.toLowerCase() : null;
+      addFileMsg({ name: rec.name, mime: rec.mime, bytes }, false, { id: fileId, ttlSec: ttl });
       return;
     }
   }
@@ -1802,6 +1907,7 @@ function teardownConnection() {
   stopWaitCountdown();
   stopAllCameras();
   incomingFiles.clear();
+  clearPendingAttachment();
   activeConn = null;
   accepting = false;
 }

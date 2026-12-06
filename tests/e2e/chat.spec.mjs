@@ -92,5 +92,25 @@ test('flusso end-to-end: Alice ospita, Bob si unisce, scambiano messaggi', async
   await bob.click('.send-btn');
   await expect(alice.locator('.msg.in')).toContainText(MSG_B, { timeout: 10000 });
 
+  // Allegato in staging: resta nella barra anteprima finché non si preme Invia
+  await alice.setInputFiles('#input-file', {
+    name: 'segreto.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('allegato-e2e'),
+  });
+  await expect(alice.locator('#pending-attach')).toBeVisible();
+  await expect(alice.locator('#pending-attach-name')).toHaveText('segreto.txt');
+  await expect(bob.locator('.msg-file-link')).toHaveCount(0);
+  await alice.click('.send-btn');
+  await expect(alice.locator('#pending-attach')).toBeHidden();
+  await expect(bob.locator('.msg-file-link')).toContainText('Scarica', { timeout: 10000 });
+
+  // Eliminazione E2E (tasto destro / pressione prolungata) su entrambi i dispositivi
+  await alice.locator('.msg.out', { hasText: MSG_A }).click({ button: 'right' });
+  await expect(alice.locator('#uc-modal')).toBeVisible();
+  await alice.click('#uc-modal-ok');
+  await expect(alice.locator('.msg.out', { hasText: MSG_A })).toHaveCount(0);
+  await expect(bob.locator('.msg.in', { hasText: MSG_A })).toHaveCount(0, { timeout: 10000 });
+
   await context.close();
 });

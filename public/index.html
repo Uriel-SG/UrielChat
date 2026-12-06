@@ -197,6 +197,14 @@
     <main id="chat-log" class="chat-log" aria-live="polite"></main>
     <div id="chat-warn" class="chat-warn" hidden></div>
     <input id="input-file" type="file" hidden />
+    <div id="pending-attach" class="pending-attach" hidden>
+      <img id="pending-attach-thumb" class="pending-attach-thumb" alt="" hidden />
+      <div class="pending-attach-info">
+        <div id="pending-attach-name" class="pending-attach-name"></div>
+        <div id="pending-attach-size" class="pending-attach-size"></div>
+      </div>
+      <button id="btn-pending-clear" type="button" class="icon-btn" aria-label="Remove attachment" data-i18n-aria="chat.attachRemove">✕</button>
+    </div>
     <form id="form-compose" class="composer" autocomplete="off">
       <button id="btn-attach" type="button" class="icon-btn attach-btn" aria-label="Attach file"
               title="Send encrypted image/file (EXIF stripped)" data-i18n-title="chat.attachTitle">📎</button>
