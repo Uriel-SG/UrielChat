@@ -2662,10 +2662,7 @@ $('btn-home-guide').addEventListener('click', () => {
   });
 });
 $('btn-home-support').addEventListener('click', () => {
-  infoModal(t('support.body'), {
-    title: t('support.title'),
-    okText: t('pwa.iosOk'),
-  });
+  window.open('https://chat.urielsec.com/#links', '_blank', 'noopener,noreferrer');
 });
 
 /* ---------- impostazioni & wipe ---------- */
