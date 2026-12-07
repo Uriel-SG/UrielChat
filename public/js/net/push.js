@@ -193,12 +193,12 @@ export async function enablePush({
   }
 
   const hashes = await tokenHashes(identity, contacts);
+  const secret = String(adminSecret || '').trim();
   if (!hashes.length) {
-    throw new Error('nessun contatto richiamabile: serve una connessione con QR una volta '
-      + 'per far conoscere la chiave di scambio');
+    savePushConfig({ url: base, vapid: String(vapid).trim(), adminSecret: secret, on: true }, store);
+    return { count: 0, contacts: 0 };
   }
   const headers = { 'content-type': 'application/json' };
-  const secret = String(adminSecret || '').trim();
   if (secret) headers.authorization = 'Bearer ' + secret;
 
   const res = await fetchImpl(base + '/push/register', {
