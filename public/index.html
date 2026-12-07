@@ -217,13 +217,27 @@
     <main id="chat-log" class="chat-log" aria-live="polite"></main>
     <div id="chat-warn" class="chat-warn" hidden></div>
     <input id="input-file" type="file" hidden />
+    <input id="input-photo" type="file" accept="image/*" hidden />
     <div id="pending-attach" class="pending-attach" hidden>
       <img id="pending-attach-thumb" class="pending-attach-thumb" alt="" hidden />
       <div class="pending-attach-info">
         <div id="pending-attach-name" class="pending-attach-name"></div>
         <div id="pending-attach-size" class="pending-attach-size"></div>
+        <audio id="pending-attach-audio" class="pending-attach-audio" controls hidden></audio>
       </div>
       <button id="btn-pending-clear" type="button" class="icon-btn" aria-label="Remove attachment" data-i18n-aria="chat.attachRemove">✕</button>
+    </div>
+    <div id="voice-rec-bar" class="voice-rec-bar" hidden>
+      <span class="voice-rec-dot" aria-hidden="true"></span>
+      <span id="voice-rec-timer" class="voice-rec-timer">00:00</span>
+      <button id="btn-voice-cancel" type="button" class="icon-btn" aria-label="Cancel recording" data-i18n-aria="chat.voiceCancel">✕</button>
+      <button id="btn-voice-stop" type="button" class="btn-voice-stop" data-i18n="chat.voiceStop">Fine</button>
+    </div>
+    <div id="attach-menu" class="attach-menu" role="menu" hidden>
+      <button id="attach-opt-photo" type="button" class="attach-opt" role="menuitem" data-i18n="chat.attachPhoto">📷 Photo</button>
+      <button id="attach-opt-doc" type="button" class="attach-opt" role="menuitem" data-i18n="chat.attachDoc">📄 Document</button>
+      <button id="attach-opt-voice" type="button" class="attach-opt" role="menuitem" data-i18n="chat.attachVoice">🎤 Voice audio</button>
+      <button id="attach-opt-loc" type="button" class="attach-opt" role="menuitem" data-i18n="chat.attachLoc">📍 Location</button>
     </div>
     <form id="form-compose" class="composer" autocomplete="off">
       <button id="btn-attach" type="button" class="icon-btn attach-btn" aria-label="Attach file"
