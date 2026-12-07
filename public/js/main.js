@@ -2148,12 +2148,26 @@ async function refreshPushUI() {
   }
 }
 
+function clearContactWakeCapabilities(url, adminSecret) {
+  const list = loadContacts();
+  let changed = false;
+  for (const c of list) {
+    if (c.wakeCapHash) {
+      if (url) revokeCapability({ url, adminSecret, hash: c.wakeCapHash }).catch(() => {});
+      delete c.wakeCapHash;
+      changed = true;
+    }
+  }
+  if (changed) saveContacts(list);
+}
+
 async function onPushEndpointChanged(newUrl, newVapid, newAdmin) {
   const prev = loadPushConfig();
   if (prev.on) {
     try { await disablePush({ url: prev.url, adminSecret: prev.adminSecret, identity, contacts: loadContacts() }); } catch {}
     toast(t('settings.pushEndpointChanged'), 5000);
   }
+  clearContactWakeCapabilities(prev.url, prev.adminSecret);
   savePushConfig({ url: newUrl, vapid: newVapid, adminSecret: newAdmin, on: false });
   await refreshPushUI();
 }
@@ -2179,6 +2193,7 @@ $('toggle-push').addEventListener('change', async () => {
   if (!on) {
     try { await disablePush({ url, adminSecret, identity, contacts: loadContacts() }); toast(t('settings.pushOffToast')); }
     catch (err) { toast(t('settings.pushOffErr', { err: errMsg(err) }), 6000); }
+    clearContactWakeCapabilities(url, adminSecret);
     await refreshPushUI();
     return;
   }
@@ -2188,6 +2203,7 @@ $('toggle-push').addEventListener('change', async () => {
   }
   try {
     const out = await enablePush({ url, vapid, adminSecret, identity, contacts: loadContacts() });
+    clearContactWakeCapabilities(url, adminSecret);
     toast(t('settings.pushOnToast', { n: out.contacts }), 5000);
   } catch (err) {
     $('toggle-push').checked = false;
