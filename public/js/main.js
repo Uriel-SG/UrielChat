@@ -315,6 +315,31 @@ async function enterHome() {
   contactsCache = await loadVaultContacts();
   showScreen('screen-home');
   startRinging().catch(() => { /* niente rete: le chiamate QR funzionano comunque */ });
+  maybePromptFirstNotifications();
+}
+
+function maybePromptFirstNotifications() {
+  if (typeof navigator !== 'undefined' && navigator.webdriver) return;
+  if (!('Notification' in window) || Notification.permission !== 'default') return;
+  const ASKED_KEY = 'urielchat_notif_asked_v1';
+  try {
+    if (localStorage.getItem(ASKED_KEY)) return;
+    localStorage.setItem(ASKED_KEY, '1');
+  } catch { return; }
+  setTimeout(async () => {
+    if ($('screen-home')?.classList.contains('active') !== true) return;
+    if (Notification.permission !== 'default') return;
+    const ok = await confirmModal(t('notif.firstBody'), {
+      title: t('notif.firstTitle'),
+      okText: t('notif.firstOk'),
+      cancelText: t('notif.firstLater'),
+    });
+    if (!ok) return;
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm === 'granted') toast(t('notif.firstEnabled'), 6000);
+    } catch { /* negato */ }
+  }, 450);
 }
 
 /* ---------- modalità QR: host ---------- */
@@ -1159,7 +1184,7 @@ function addLocationMsg({ lat, lon, acc = null }, outgoing, { id = null, ttlSec 
   coords.className = 'msg-loc-coords';
   const latStr = Number(lat).toFixed(5);
   const lonStr = Number(lon).toFixed(5);
-  coords.textContent = '📍 ' + latStr + ', ' + lonStr
+  coords.textContent = latStr + ', ' + lonStr
     + (Number.isFinite(acc) && acc > 0 ? ' (' + t('chat.locAcc', { m: Math.round(acc) }) + ')' : '');
   const link = document.createElement('a');
   link.className = 'msg-loc-link';
@@ -2619,19 +2644,29 @@ function teardownConnection() {
   accepting = false;
 }
 
-/* ---------- pillola di modalità in Home ---------- */
+/* ---------- barra inferiore Home (About / Guide / Support) ---------- */
 
-function refreshModePill() {
-  const pill = $('btn-home-mode');
-  if (!pill) return;
-  const relay = getRelayUrl();
-  const mode = getTransportMode();
-  const push = loadPushConfig().on;
-  const tr = relay ? t('home.modeRelay') : (mode === 'nostr' ? t('home.modeNostr') : t('home.modeBus'));
-  pill.textContent = 'QR · ' + tr + (push ? t('home.modePushSuffix') : '');
-  pill.title = t('home.modeTitle');
-}
-$('btn-home-mode')?.addEventListener('click', () => $('btn-settings').click());
+function refreshModePill() { /* sostituita dalla barra About / Guide / Support */ }
+
+$('btn-home-about').addEventListener('click', () => {
+  infoModal(t('about.body'), {
+    title: t('about.title'),
+    okText: t('pwa.iosOk'),
+    link: { label: t('about.siteLink'), url: 'https://chat.urielsec.com' },
+  });
+});
+$('btn-home-guide').addEventListener('click', () => {
+  infoModal(t('guide.body'), {
+    title: t('guide.title'),
+    okText: t('pwa.iosOk'),
+  });
+});
+$('btn-home-support').addEventListener('click', () => {
+  infoModal(t('support.body'), {
+    title: t('support.title'),
+    okText: t('pwa.iosOk'),
+  });
+});
 
 /* ---------- impostazioni & wipe ---------- */
 

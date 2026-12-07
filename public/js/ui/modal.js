@@ -5,10 +5,11 @@ import { t } from './i18n.js';
 
 const el = (id) => document.getElementById(id);
 
-function showDialog({ title, message, inputPlaceholder = null, inputType = 'text', okText = t('menu.confirm'), cancelText = t('menu.cancel'), danger = false, hideCancel = false }) {
+function showDialog({ title, message, link = null, inputPlaceholder = null, inputType = 'text', okText = t('menu.confirm'), cancelText = t('menu.cancel'), danger = false, hideCancel = false }) {
   const wrap = el('uc-modal');
   const titleEl = el('uc-modal-title');
   const msgEl = el('uc-modal-msg');
+  const linkEl = el('uc-modal-link');
   const inputEl = el('uc-modal-input');
   const okBtn = el('uc-modal-ok');
   const cancelBtn = el('uc-modal-cancel');
@@ -17,6 +18,17 @@ function showDialog({ title, message, inputPlaceholder = null, inputType = 'text
 
   titleEl.textContent = title || 'UrielChat';
   msgEl.textContent = message || '';
+  if (linkEl) {
+    if (link?.url) {
+      linkEl.href = link.url;
+      linkEl.textContent = link.label || link.url;
+      linkEl.hidden = false;
+    } else {
+      linkEl.hidden = true;
+      linkEl.removeAttribute('href');
+      linkEl.textContent = '';
+    }
+  }
   if (inputPlaceholder !== null) {
     inputEl.hidden = false;
     inputEl.type = inputType;

@@ -138,14 +138,15 @@
 
 .home-body {
   flex: 1;
-  padding: 18px 16px calc(24px + var(--sab));
+  padding: 14px 16px 12px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
   max-width: 520px;
   width: 100%;
   margin: 0 auto;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 .identity-line {
   font-family: var(--mono);
@@ -182,8 +183,8 @@
   column-gap: 14px;
   row-gap: 2px;
   text-align: left;
-  min-height: 70px;
-  padding: 14px 16px;
+  min-height: 62px;
+  padding: 12px 14px;
   background: var(--bg-elev);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
@@ -792,6 +793,9 @@
   flex: 1 1 calc(50% - 8px);
   min-width: 120px;
   padding: 10px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   background: rgba(127, 163, 217, 0.08);
   border: 1px solid var(--line-strong);
   border-radius: 10px;
@@ -802,6 +806,20 @@
   cursor: pointer;
 }
 .attach-opt:active { background: rgba(127, 163, 217, 0.18); }
+
+/* icone SVG minimaliste monocromatiche */
+.uc-ico {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+.uc-ico-md { width: 19px; height: 19px; }
+.uc-ico-lg { width: 21px; height: 21px; }
 
 /* barra registrazione vocale */
 .voice-rec-bar {
@@ -873,8 +891,70 @@
   clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, var(--cut) 100%, 0 calc(100% - var(--cut)));
 }
 .uc-modal-card h3 { font-family: var(--display); font-size: 18px; color: var(--steel-bright); }
-.uc-modal-card p { margin: 0; font-size: 14px; color: var(--text); white-space: pre-line; }
+.uc-modal-card p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text);
+  white-space: pre-line;
+  max-height: 55vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.uc-modal-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 9px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: rgba(127, 163, 217, 0.1);
+  color: var(--steel-bright);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 600;
+}
+.uc-modal-link[hidden] { display: none !important; }
 .uc-modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
+
+/* barra nera inferiore nella home (About / Guide / Support) */
+.home-nav-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  gap: 8px;
+  padding: 10px max(14px, var(--sar)) calc(10px + var(--sab)) max(14px, var(--sal));
+  border-top: 1px solid var(--line);
+  background: rgba(5, 8, 15, 0.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.home-nav-btn {
+  flex: 1;
+  max-width: 150px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: var(--display);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+.home-nav-btn:hover, .home-nav-btn:focus-visible {
+  color: var(--steel-bright);
+  background: rgba(127, 163, 217, 0.08);
+  border-color: var(--line);
+  outline: none;
+}
+.home-nav-btn:active {
+  background: rgba(127, 163, 217, 0.16);
+}
 .settings-select {
   width: 100%;
   background: rgba(7, 12, 22, 0.85);

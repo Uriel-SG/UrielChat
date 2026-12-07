@@ -81,7 +81,7 @@
           <span class="action-desc" data-i18n="home.joinDesc">Scan your contact's QR code</span>
         </button>
         <button id="btn-contacts" class="action-card">
-          <span class="action-icon">👤</span>
+          <span class="action-icon" aria-hidden="true"><svg class="uc-ico uc-ico-lg" viewBox="0 0 24 24"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
           <span class="action-title" data-i18n="home.contactsTitle">Contacts</span>
           <span class="action-desc" data-i18n="home.contactsDesc">Saved contacts: reconnect without QR</span>
         </button>
@@ -91,8 +91,12 @@
           <span class="action-desc" data-i18n="home.installDesc">On phone or PC, no app store needed</span>
         </button>
       </div>
-      <button id="btn-home-mode" class="mode-pill">QR · public bus</button>
     </div>
+    <nav class="home-nav-bar" aria-label="Info">
+      <button id="btn-home-about" type="button" class="home-nav-btn" data-i18n="home.navAbout">About</button>
+      <button id="btn-home-guide" type="button" class="home-nav-btn" data-i18n="home.navGuide">Guide</button>
+      <button id="btn-home-support" type="button" class="home-nav-btn" data-i18n="home.navSupport">Support</button>
+    </nav>
   </section>
 
   <!-- ============ CONTATTI ============ -->
@@ -211,7 +215,7 @@
         <div id="chat-peer-name" class="chat-peer-name">—</div>
         <div id="chat-peer-status" class="chat-peer-status"><span class="dot dot-off"></span> <span data-i18n="chat.connecting">connecting…</span></div>
       </div>
-      <button id="btn-verify" class="icon-btn shield" aria-label="Verify security" data-i18n-aria="nav.verify">🛡</button>
+      <button id="btn-verify" class="icon-btn shield" aria-label="Verify security" data-i18n-aria="nav.verify"><svg class="uc-ico uc-ico-md" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></button>
       <button id="btn-chat-menu" class="icon-btn" aria-label="Menu" data-i18n-aria="nav.menu">⋯</button>
     </header>
     <main id="chat-log" class="chat-log" aria-live="polite"></main>
@@ -234,14 +238,14 @@
       <button id="btn-voice-stop" type="button" class="btn-voice-stop" data-i18n="chat.voiceStop">Fine</button>
     </div>
     <div id="attach-menu" class="attach-menu" role="menu" hidden>
-      <button id="attach-opt-photo" type="button" class="attach-opt" role="menuitem" data-i18n="chat.attachPhoto">📷 Photo</button>
-      <button id="attach-opt-doc" type="button" class="attach-opt" role="menuitem" data-i18n="chat.attachDoc">📄 Document</button>
-      <button id="attach-opt-voice" type="button" class="attach-opt" role="menuitem" data-i18n="chat.attachVoice">🎤 Voice audio</button>
-      <button id="attach-opt-loc" type="button" class="attach-opt" role="menuitem" data-i18n="chat.attachLoc">📍 Location</button>
+      <button id="attach-opt-photo" type="button" class="attach-opt" role="menuitem"><svg class="uc-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg><span data-i18n="chat.attachPhoto">Photo</span></button>
+      <button id="attach-opt-doc" type="button" class="attach-opt" role="menuitem"><svg class="uc-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg><span data-i18n="chat.attachDoc">Document</span></button>
+      <button id="attach-opt-voice" type="button" class="attach-opt" role="menuitem"><svg class="uc-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg><span data-i18n="chat.attachVoice">Voice audio</span></button>
+      <button id="attach-opt-loc" type="button" class="attach-opt" role="menuitem"><svg class="uc-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/></svg><span data-i18n="chat.attachLoc">Location</span></button>
     </div>
     <form id="form-compose" class="composer" autocomplete="off">
       <button id="btn-attach" type="button" class="icon-btn attach-btn" aria-label="Attach file"
-              title="Send encrypted image/file (EXIF stripped)" data-i18n-title="chat.attachTitle">📎</button>
+              title="Send encrypted image/file (EXIF stripped)" data-i18n-title="chat.attachTitle"><svg class="uc-ico uc-ico-md" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
       <input id="input-message" type="text" maxlength="4000" placeholder="Message…"
              data-i18n-placeholder="chat.msgPh" autocomplete="off" enterkeyhint="send" />
       <button id="btn-send" type="submit" class="send-btn" aria-label="Send">➤</button>
@@ -404,6 +408,7 @@
     <div class="uc-modal-card">
       <h3 id="uc-modal-title">UrielChat</h3>
       <p id="uc-modal-msg"></p>
+      <a id="uc-modal-link" class="uc-modal-link" target="_blank" rel="noopener noreferrer" hidden></a>
       <input id="uc-modal-input" class="paste-area" hidden autocomplete="off" spellcheck="false" />
       <div class="uc-modal-actions">
         <button id="uc-modal-cancel" type="button" class="btn btn-ghost" data-i18n="menu.cancel">Cancel</button>
