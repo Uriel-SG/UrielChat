@@ -12,7 +12,7 @@
  * indesiderabili aggiornamenti (cache "avvelenata" durante lo sviluppo).
  */
 
-const CACHE = 'urielchat-v45'; // bump = la vecchia cache viene eliminata
+const CACHE = 'urielchat-v46'; // bump = la vecchia cache viene eliminata
 const APP_SHELL = [
   './',
   './index.html',
@@ -62,7 +62,10 @@ const APP_SHELL = [
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    await cache.addAll(APP_SHELL);
+    await Promise.all(APP_SHELL.map(async (u) => {
+      const res = await fetch(new Request(u, { cache: 'reload' }));
+      if (res.ok) await cache.put(u, res);
+    }));
     await self.skipWaiting();
   })());
 });
@@ -88,7 +91,8 @@ self.addEventListener('fetch', (event) => {
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     try {
-      const res = await fetch(req);
+      const isCode = req.mode === 'navigate' || /\.(?:html|css|js|webmanifest)$/i.test(url.pathname);
+      const res = await fetch(isCode ? new Request(req, { cache: 'no-cache' }) : req);
       if (res.ok && res.type === 'basic') {
         const put = cache.put(req, res.clone()).catch(() => {});
         try { event.waitUntil(put); } catch { /* evento già concluso */ }
