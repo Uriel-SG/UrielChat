@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.urielsec.urielchat",
+      "sha256_cert_fingerprints": [
+        "0C:59:87:9A:74:83:D8:87:E8:BD:E8:91:D1:53:51:52:DF:50:12:79:12:98:A5:38:8C:A0:9F:82:DB:67:EB:EB"
+      ]
+    }
+  }
+]
