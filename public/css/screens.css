@@ -907,6 +907,7 @@
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
 }
+.uc-modal-card p strong { color: #f4f8ff; font-weight: 600; }
 .uc-modal-link {
   display: inline-flex;
   align-items: center;

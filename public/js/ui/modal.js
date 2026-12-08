@@ -5,6 +5,21 @@ import { t } from './i18n.js';
 
 const el = (id) => document.getElementById(id);
 
+function renderModalMessage(elNode, text) {
+  elNode.textContent = '';
+  const parts = String(text || '').split(/(\*\*[^*]+\*\*)/g);
+  for (const part of parts) {
+    if (!part) continue;
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      const strong = document.createElement('strong');
+      strong.textContent = part.slice(2, -2);
+      elNode.appendChild(strong);
+    } else {
+      elNode.appendChild(document.createTextNode(part));
+    }
+  }
+}
+
 function showDialog({ title, message, link = null, inputPlaceholder = null, inputType = 'text', okText = t('menu.confirm'), cancelText = t('menu.cancel'), danger = false, hideCancel = false }) {
   const wrap = el('uc-modal');
   const titleEl = el('uc-modal-title');
@@ -17,7 +32,7 @@ function showDialog({ title, message, link = null, inputPlaceholder = null, inpu
   if (!wrap) return Promise.resolve(inputPlaceholder !== null ? null : false);
 
   titleEl.textContent = title || 'UrielChat';
-  msgEl.textContent = message || '';
+  renderModalMessage(msgEl, message || '');
   if (linkEl) {
     if (link?.url) {
       linkEl.href = link.url;
