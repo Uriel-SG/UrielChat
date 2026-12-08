@@ -285,6 +285,33 @@ export class WakeDO {
   }
 }
 
+/* ---------- Rate-limit anti-abuso per /turn/ice ---------- */
+const TURN_RL_WINDOW_MS = 10 * 60 * 1000;
+const TURN_RL_MAX = 12;
+const turnHits = new Map();
+
+function turnOriginAllowed(origin, env) {
+  if (!origin) return false;
+  if (env.TURN_ALLOWED_ORIGIN && origin === env.TURN_ALLOWED_ORIGIN) return true;
+  return origin === 'https://urielchat.urielsec.com'
+    || /^https:\/\/[a-z0-9-]+\.urielchat\.pages\.dev$/i.test(origin)
+    || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+}
+
+function turnRateLimited(ip) {
+  const now = Date.now();
+  if (turnHits.size > 2000) {
+    for (const [k, v] of turnHits) if (now - v.t > TURN_RL_WINDOW_MS) turnHits.delete(k);
+  }
+  const rec = turnHits.get(ip);
+  if (!rec || now - rec.t > TURN_RL_WINDOW_MS) {
+    turnHits.set(ip, { t: now, n: 1 });
+    return false;
+  }
+  rec.n += 1;
+  return rec.n > TURN_RL_MAX;
+}
+
 /* ---------- Entrypoint Worker ---------- */
 
 export default {
@@ -306,6 +333,14 @@ export default {
     if (request.method === 'POST' && path === '/turn/ice') {
       if (!env.CF_TURN_KEY_ID || !env.CF_TURN_API_TOKEN) {
         return json({ error: 'turn non configurato' }, 501);
+      }
+      const origin = request.headers.get('origin') || '';
+      if (!turnOriginAllowed(origin, env)) {
+        return json({ error: 'origin non consentita' }, 403);
+      }
+      const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+      if (turnRateLimited(ip)) {
+        return json({ error: 'rate limit turn' }, 429);
       }
       try {
         const cfUrl = `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.CF_TURN_KEY_ID)}/credentials/generate-ice-servers`;
