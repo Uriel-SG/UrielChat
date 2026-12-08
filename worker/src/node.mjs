@@ -298,8 +298,34 @@ export default {
         ok: true,
         persistent: Boolean(env.ROOMS && env.WAKE),
         vapid: Boolean(env.VAPID_PRIVATE_JWK && env.VAPID_PUBLIC),
+        turn: Boolean(env.CF_TURN_KEY_ID && env.CF_TURN_API_TOKEN),
         powBits: Number(env.POW_BITS || 0),
       });
+    }
+
+    if (request.method === 'POST' && path === '/turn/ice') {
+      if (!env.CF_TURN_KEY_ID || !env.CF_TURN_API_TOKEN) {
+        return json({ error: 'turn non configurato' }, 501);
+      }
+      try {
+        const cfUrl = `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.CF_TURN_KEY_ID)}/credentials/generate-ice-servers`;
+        const res = await fetch(cfUrl, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${env.CF_TURN_API_TOKEN}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ ttl: 3600 }),
+        });
+        if (!res.ok) return json({ error: 'turn upstream error', status: res.status }, 502);
+        const data = await res.json();
+        if (!Array.isArray(data?.iceServers) || !data.iceServers.length) {
+          return json({ error: 'turn payload non valido' }, 502);
+        }
+        return json({ iceServers: data.iceServers, ttl: 3600 });
+      } catch {
+        return json({ error: 'turn non raggiungibile' }, 502);
+      }
     }
 
     if (path.startsWith('/wake/') || path.startsWith('/push/')) {

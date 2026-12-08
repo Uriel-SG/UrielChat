@@ -504,6 +504,38 @@ function setJoinSpinner(on) {
   if ($('join-spinner')) $('join-spinner').hidden = !on;
 }
 
+let cachedTurnIce = null;
+
+/**
+ * Risolve i server ICE/TURN:
+ * 1. ICE/TURN personalizzato nelle Impostazioni (priorità massima)
+ * 2. Se STUN è spento -> null (solo LAN offline)
+ * 3. Credenziali effimere TURN+STUN dal Worker (cache 30 min, timeout 2.5s)
+ * 4. Fallback silenzioso a DEFAULT_STUN (null)
+ */
+async function resolveIceServers() {
+  const custom = getCustomIceServers();
+  if (custom) return custom;
+  if (!useStun()) return null;
+  if (cachedTurnIce && Date.now() < cachedTurnIce.exp) return cachedTurnIce.iceServers;
+  const cfg = loadPushConfig();
+  const base = pushBase(cfg.url || DEFAULT_PUSH_URL);
+  if (!base) return null;
+  const ctrl = new AbortController();
+  const to = setTimeout(() => ctrl.abort(), 2500);
+  try {
+    const res = await fetch(base + '/turn/ice', { method: 'POST', signal: ctrl.signal });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (Array.isArray(data?.iceServers) && data.iceServers.length) {
+      cachedTurnIce = { iceServers: data.iceServers, exp: Date.now() + 30 * 60 * 1000 };
+      return data.iceServers;
+    }
+  } catch { /* fallback silenzioso a STUN */ }
+  finally { clearTimeout(to); }
+  return null;
+}
+
 $('btn-host').addEventListener('click', async () => {
   teardownConnection(); // chiude eventuale sessione precedente
   const attempt = ++flowSeq;
@@ -525,7 +557,8 @@ $('btn-host').addEventListener('click', async () => {
   $('host-step-text').textContent = t('host.step1Text');
   $('host-code-text').value = '';
   try {
-    const conn = await hostConnection(identity, { useStun: useStun(), iceServers: getCustomIceServers() });
+    const iceServers = await resolveIceServers();
+    const conn = await hostConnection(identity, { useStun: useStun(), iceServers });
     if (!stillHere()) { conn.cancel(); return; }
     activeConn = { pc: conn.pc, channel: conn.channel, pending: conn };
 
@@ -945,7 +978,8 @@ async function acceptInvite(inviteText) {
   setJoinSpinner(true);
   setStatus($('join-status'), t('join.verifying'));
   try {
-    const conn = await joinConnection(identity, inviteText, { useStun: useStun(), iceServers: getCustomIceServers() });
+    const iceServers = await resolveIceServers();
+    const conn = await joinConnection(identity, inviteText, { useStun: useStun(), iceServers });
     if (attempt !== flowSeq || !$('screen-join').classList.contains('active')) {
       conn.cancel();
       return;
@@ -2373,7 +2407,7 @@ async function startCall(contact) {
       identity,
       contact,
       useStun: useStun(),
-      iceServers: getCustomIceServers(),
+      iceServers: await resolveIceServers(),
       timeoutMs: CALL_TIMEOUT_MS,
       onPc: (pc) => { if (callTransport === transport) activeConn = { ...(activeConn || {}), pc }; },
       shouldAbort: () => callTransport !== transport,
