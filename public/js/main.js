@@ -393,7 +393,12 @@ function setHostLoading(loading, text = '') {
   if ($('btn-copy-link')) $('btn-copy-link').disabled = loading;
   if ($('btn-share-invite')) $('btn-share-invite').disabled = loading;
   if ($('btn-copy-invite')) $('btn-copy-invite').disabled = loading;
+  if ($('btn-host-refresh')) $('btn-host-refresh').disabled = loading;
 }
+$('btn-host-refresh').addEventListener('click', () => {
+  if ($('btn-host-refresh').disabled) return;
+  $('btn-host').click();
+});
 function setHostSpinner(on) {
   if ($('host-spinner')) $('host-spinner').hidden = !on;
 }
@@ -414,6 +419,7 @@ $('btn-host').addEventListener('click', async () => {
     if (attempt === flowSeq && !activeConn?.session) teardownConnection();
   });
   setHostLoading(true, t('host.prep'));
+  if ($('btn-host-refresh')) $('btn-host-refresh').hidden = false;
   setHostSpinner(true);
   setStatus($('host-status'), t('host.prep'));
   $('host-answer').hidden = true;
@@ -873,6 +879,7 @@ async function acceptInvite(inviteText) {
     );
 
     if ($('btn-copy-link')) $('btn-copy-link').hidden = true;
+    if ($('btn-host-refresh')) $('btn-host-refresh').hidden = true;
     $('btn-copy-invite').onclick = async () => {
       if (await copyTextToClipboard(conn.answerInvite)) toast(t('host.respCopied'));
       else toast(t('host.copyFail'));
