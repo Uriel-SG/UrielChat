@@ -12,7 +12,7 @@ import {
   mlKem768KeyGen, mlKem768Encaps, mlKem768Decaps,
   ML_KEM_768_EK_BYTES, ML_KEM_768_CT_BYTES,
 } from './crypto/ml-kem-768.js';
-import { drawQr } from './net/channel.js';
+import { drawQr, createPeer } from './net/channel.js';
 import { hostConnection, joinConnection } from './net/connect.js';
 import { INVITE_PREFIX, ANSWER_PREFIX } from './net/invite.js';
 import { canScanQr, ensureVideoPlaying, startScanLoop } from './scan.js';
@@ -425,9 +425,7 @@ let pendingDeepLinkInvite = null;
 function buildInviteShareUrl(code) {
   const origin = (location.origin && location.origin !== 'null')
     ? location.origin : 'https://urielchat.urielsec.com';
-  const path = (location.pathname && location.pathname !== '/index.html')
-    ? location.pathname : '/';
-  return origin + path + '#join=' + encodeURIComponent(code);
+  return origin + '/invite#join=' + encodeURIComponent(code);
 }
 
 function captureDeepLinkFromHash() {
@@ -1106,6 +1104,10 @@ function finishConnection(ready) {
   $('input-message').disabled = false;
   $('btn-send').disabled = false;
   $('btn-attach').disabled = false;
+  if ($('btn-voice-call')) $('btn-voice-call').disabled = false;
+  refreshChatContactButton();
+  endVoiceCall(false);
+  flushPendingOutbox(peerFingerprint);
   channel.addEventListener('message', onChannelMessage);
   channel.addEventListener('close', () => onPeerGone(channel));
   const pc = activeConn.pc;
@@ -1212,21 +1214,47 @@ function onPeerGone(channel) {
   peerTypingTimer = null;
   stopLocalTyping(false);
   stopVoiceRecording(true);
+  endVoiceCall(false);
   closeAttachMenu();
   clearPendingAttachment();
-  if (activeConn.peerAway && !activeConn.explicitBye) {
+  const canQueueWhileAway = Boolean(activeConn.peerAway && !activeConn.explicitBye);
+  if (canQueueWhileAway) {
     setConnStatus('warn', t('chat.peerAway'));
     addSystemMsg(t('chat.peerAwayFrozen'));
   } else {
     setConnStatus('off', t('chat.disconnectedStatus'));
     addSystemMsg(t('chat.peerGone'));
   }
-  $('input-message').disabled = true;
-  $('btn-send').disabled = true;
+  $('input-message').disabled = !canQueueWhileAway;
+  $('btn-send').disabled = !canQueueWhileAway;
   $('btn-attach').disabled = true;
+  if ($('btn-voice-call')) $('btn-voice-call').disabled = true;
   try { channel.close(); } catch { /* già chiuso */ }
   restartRinging();
 }
+
+function refreshChatContactButton() {
+  const btn = $('btn-chat-contact');
+  if (!btn) return;
+  const known = Boolean(activeConn?.peerFingerprint
+    && loadContacts().some((c) => c.fingerprint === activeConn.peerFingerprint));
+  btn.classList.toggle('saved', known);
+  if ($('ico-contact-add')) $('ico-contact-add').hidden = known;
+  if ($('ico-contact-saved')) $('ico-contact-saved').hidden = !known;
+  const lbl = known ? t('chat.contactSavedTitle') : t('menu.saveContact');
+  btn.title = lbl;
+  btn.setAttribute('aria-label', lbl);
+}
+
+$('btn-chat-contact').addEventListener('click', () => {
+  if (!activeConn?.peerFingerprint) return;
+  const known = loadContacts().some((c) => c.fingerprint === activeConn.peerFingerprint);
+  if (known) {
+    toast(t('chat.contactSavedTitle'), 2500);
+  } else {
+    $('menu-save-contact')?.click();
+  }
+});
 
 function setConnStatus(kind, text) {
   const statusEl = $('chat-peer-status');
@@ -1389,6 +1417,7 @@ function addFileMsg({ name, mime, bytes }, outgoing, { id = null, ttlSec = 0, ts
     img.className = 'msg-file-img';
     img.alt = name;
     img.src = blobUrl;
+    img.addEventListener('click', () => openImageLightbox(blobUrl, name));
     div.appendChild(img);
   } else if (mime?.startsWith('audio/')) {
     const audio = document.createElement('audio');
@@ -1662,11 +1691,225 @@ async function sendEncryptedPayload(payloadText) {
   activeConn.channel.send(JSON.stringify(out));
 }
 
+// Lightbox immagini (pop-up fullscreen + download)
+function openImageLightbox(src, name) {
+  const wrap = $('img-lightbox');
+  const imgEl = $('img-lightbox-img');
+  const dlEl = $('btn-lightbox-dl');
+  if (!wrap || !imgEl || !dlEl) return;
+  imgEl.src = src;
+  imgEl.alt = name || 'image';
+  dlEl.href = src;
+  dlEl.download = String(name || 'image.jpg').replace(/[\\/:*?"<>|]/g, '_');
+  wrap.hidden = false;
+}
+function closeImageLightbox() {
+  const wrap = $('img-lightbox');
+  if (wrap) wrap.hidden = true;
+  if ($('img-lightbox-img')) $('img-lightbox-img').removeAttribute('src');
+}
+$('btn-lightbox-close').addEventListener('click', closeImageLightbox);
+$('img-lightbox').addEventListener('click', (e) => {
+  if (e.target === $('img-lightbox')) closeImageLightbox();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && $('img-lightbox') && !$('img-lightbox').hidden) closeImageLightbox();
+});
+
+// Coda locale asincrona per messaggi scritti mentre il peer è in background
+const pendingOutbox = new Map();
+
+async function flushPendingOutbox(peerFp) {
+  if (!peerFp || !activeConn?.channel || activeConn.gone || activeConn.channel.readyState !== 'open') return;
+  const q = pendingOutbox.get(peerFp);
+  if (!q || !q.length) return;
+  pendingOutbox.delete(peerFp);
+  for (const item of q) {
+    try {
+      await sendEncryptedPayload(JSON.stringify({ k: 'm', id: item.id, text: item.text, ttl: item.ttl }));
+      const el = $('chat-log')?.querySelector(`[data-msg-id="${item.id}"] .meta`);
+      if (el) el.textContent = el.textContent.replace(' · ⏳', '');
+    } catch {
+      const rest = pendingOutbox.get(peerFp) || [];
+      rest.push(item);
+      pendingOutbox.set(peerFp, rest);
+      break;
+    }
+  }
+}
+
+// Chiamata vocale E2E (VoIP Opus su WebRTC dedicato, segnalato sul DataChannel cifrato)
+let vcall = null;
+let vcallTimerId = null;
+
+function setVcallBar({ visible = false, text = '', incoming = false, active = false, muted = false } = {}) {
+  const bar = $('voice-call-bar');
+  if (!bar) return;
+  bar.hidden = !visible;
+  if ($('vcall-status')) $('vcall-status').textContent = text;
+  if ($('btn-vcall-accept')) $('btn-vcall-accept').hidden = !incoming;
+  if ($('btn-vcall-reject')) $('btn-vcall-reject').hidden = !incoming;
+  if ($('btn-vcall-mute')) {
+    $('btn-vcall-mute').hidden = !active;
+    $('btn-vcall-mute').classList.toggle('muted', Boolean(muted));
+    $('btn-vcall-mute').textContent = muted ? t('vcall.unmute') : t('vcall.mute');
+  }
+  if ($('btn-vcall-hangup')) $('btn-vcall-hangup').hidden = !(active || (!incoming && visible));
+}
+
+function endVoiceCall(notifyPeer = true) {
+  clearInterval(vcallTimerId);
+  vcallTimerId = null;
+  if (notifyPeer && vcall && activeConn?.channel && !activeConn.gone && activeConn.channel.readyState === 'open') {
+    sendEncryptedPayload(JSON.stringify({ k: 'vcall-end' })).catch(() => {});
+  }
+  if (vcall?.stream) {
+    for (const tr of vcall.stream.getTracks()) { try { tr.stop(); } catch {} }
+  }
+  if (vcall?.pc) { try { vcall.pc.close(); } catch {} }
+  vcall = null;
+  const audioEl = $('remote-call-audio');
+  if (audioEl) {
+    try { audioEl.pause(); } catch {}
+    audioEl.srcObject = null;
+  }
+  setVcallBar({ visible: false });
+}
+
+function startVcallTimer() {
+  clearInterval(vcallTimerId);
+  const startMs = Date.now();
+  const tick = () => {
+    if (!vcall) return;
+    setVcallBar({
+      visible: true,
+      text: t('vcall.active', { t: formatVoiceTime(Date.now() - startMs) }),
+      active: true,
+      muted: vcall.muted,
+    });
+  };
+  tick();
+  vcallTimerId = setInterval(tick, 1000);
+}
+
+async function setupVcallPc(stream) {
+  const iceServers = await resolveIceServers();
+  const pc = createPeer({ useStun: useStun(), iceServers });
+  for (const tr of stream.getTracks()) pc.addTrack(tr, stream);
+  pc.onicecandidate = (ev) => {
+    if (ev.candidate && activeConn?.channel && !activeConn.gone) {
+      sendEncryptedPayload(JSON.stringify({ k: 'vcall-ice', cand: ev.candidate.toJSON() })).catch(() => {});
+    }
+  };
+  pc.ontrack = (ev) => {
+    const audioEl = $('remote-call-audio');
+    if (audioEl && ev.streams?.[0]) {
+      audioEl.srcObject = ev.streams[0];
+      audioEl.play().catch(() => {});
+    }
+  };
+  pc.onconnectionstatechange = () => {
+    if (!vcall || vcall.pc !== pc) return;
+    if (pc.connectionState === 'connected') startVcallTimer();
+    else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') endVoiceCall(false);
+  };
+  return pc;
+}
+
+async function startVoiceCall() {
+  if (!activeConn?.channel || activeConn.gone || activeConn.channel.readyState !== 'open') return;
+  if (vcall) { endVoiceCall(true); return; }
+  if (!navigator.mediaDevices?.getUserMedia) { toast(t('chat.voiceNoMic'), 5000); return; }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+  } catch {
+    toast(t('chat.voiceNoMic'), 5000);
+    return;
+  }
+  try {
+    setVcallBar({ visible: true, text: t('vcall.calling') });
+    const pc = await setupVcallPc(stream);
+    vcall = { pc, stream, muted: false, pendingIce: [] };
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await sendEncryptedPayload(JSON.stringify({ k: 'vcall-offer', sdp: offer.sdp }));
+  } catch (err) {
+    endVoiceCall(false);
+    toast(t('chat.sendFailed', { err: errMsg(err) }), 5000);
+  }
+}
+
+async function acceptIncomingVoiceCall() {
+  if (!vcall?.incomingSdp) return;
+  const offerSdp = vcall.incomingSdp;
+  const queuedIce = vcall.pendingIce || [];
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+  } catch {
+    toast(t('chat.voiceNoMic'), 5000);
+    sendEncryptedPayload(JSON.stringify({ k: 'vcall-reject' })).catch(() => {});
+    endVoiceCall(false);
+    return;
+  }
+  try {
+    setVcallBar({ visible: true, text: t('vcall.connecting'), active: true });
+    const pc = await setupVcallPc(stream);
+    vcall = { pc, stream, muted: false, pendingIce: [] };
+    await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
+    for (const c of queuedIce) { try { await pc.addIceCandidate(c); } catch {} }
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    await sendEncryptedPayload(JSON.stringify({ k: 'vcall-answer', sdp: answer.sdp }));
+  } catch {
+    endVoiceCall(true);
+  }
+}
+
+$('btn-voice-call').addEventListener('click', startVoiceCall);
+$('btn-vcall-accept').addEventListener('click', acceptIncomingVoiceCall);
+$('btn-vcall-reject').addEventListener('click', () => {
+  sendEncryptedPayload(JSON.stringify({ k: 'vcall-reject' })).catch(() => {});
+  endVoiceCall(false);
+});
+$('btn-vcall-hangup').addEventListener('click', () => endVoiceCall(true));
+$('btn-vcall-mute').addEventListener('click', () => {
+  if (!vcall?.stream) return;
+  vcall.muted = !vcall.muted;
+  for (const tr of vcall.stream.getAudioTracks()) tr.enabled = !vcall.muted;
+  if ($('btn-vcall-mute')) {
+    $('btn-vcall-mute').classList.toggle('muted', vcall.muted);
+    $('btn-vcall-mute').textContent = vcall.muted ? t('vcall.unmute') : t('vcall.mute');
+  }
+});
+
+// Auto-resize textarea compose + Invio = a capo su mobile, invia su desktop (Shift+Invio a capo)
+function autoResizeCompose() {
+  const el = $('input-message');
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, 124) + 'px';
+}
+$('input-message').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+  const isTouch = window.matchMedia?.('(pointer: coarse)')?.matches;
+  if (!isTouch) {
+    e.preventDefault();
+    $('form-compose').requestSubmit();
+  }
+});
+
 // Mantieni la tastiera mobile aperta quando si tocca Invia
 $('btn-send').addEventListener('pointerdown', (e) => { e.preventDefault(); });
 $('btn-send').addEventListener('mousedown', (e) => { e.preventDefault(); });
 
 $('input-message').addEventListener('input', () => {
+  autoResizeCompose();
   if (!activeConn?.channel || activeConn.gone || activeConn.channel.readyState !== 'open') return;
   const hasText = $('input-message').value.trim().length > 0;
   if (!hasText) {
@@ -1690,15 +1933,35 @@ $('form-compose').addEventListener('submit', async (e) => {
   const text = $('input-message').value.trim();
   const staged = pendingAttachment;
   if ((!text && !staged) || !activeConn?.channel || !activeConn?.session) return;
-  if (activeConn.gone || activeConn.channel.readyState !== 'open') {
+  const isChannelOpen = !activeConn.gone && activeConn.channel.readyState === 'open';
+  const canQueue = Boolean(!isChannelOpen && text && !staged && activeConn.peerAway && !activeConn.explicitBye);
+  if (!isChannelOpen && !canQueue) {
     toast(t('chat.peerGoneSend'));
     return;
   }
   // M-5: svuota PRIMA dell'await per evitare doppi invii o perdita del testo seguente
   $('input-message').value = '';
+  autoResizeCompose();
   stopLocalTyping(false);
   if (text) {
     try { $('input-message').focus({ preventScroll: true }); } catch {}
+  }
+  if (canQueue) {
+    const ttl = chatTtlSec;
+    const msgId = toHex(crypto.getRandomValues(new Uint8Array(8)));
+    const fp = activeConn.peerFingerprint;
+    const q = pendingOutbox.get(fp) || [];
+    q.push({ id: msgId, text, ttl });
+    pendingOutbox.set(fp, q);
+    addChatMsg(text, true, { id: msgId, ttlSec: ttl });
+    const metaEl = $('chat-log')?.querySelector(`[data-msg-id="${msgId}"] .meta`);
+    if (metaEl) metaEl.textContent += ' · ⏳';
+    if (!ttl) {
+      persistChatEntry(fp, { id: msgId, t: 'm', out: true, ts: Date.now(), text });
+    }
+    const known = loadContacts().find((c) => c.fingerprint === fp);
+    if (known) wakeContactBestEffort(known);
+    return;
   }
   if (staged) {
     pendingAttachment = null; // mantieni previewUrl solo per cleanup successivo se serve
@@ -1810,8 +2073,40 @@ async function handleDecryptedMessage(pt, channel) {
       if (activeConn && activeConn.channel === channel) {
         activeConn.peerAway = Boolean(msg.on);
         if (activeConn.peerAway) activeConn.peerTyping = false;
+        else flushPendingOutbox(activeConn.peerFingerprint);
         refreshChatHeaderStatus();
       }
+      return;
+    }
+    if (msg.k === 'vcall-offer' && typeof msg.sdp === 'string') {
+      if (vcall) { sendEncryptedPayload(JSON.stringify({ k: 'vcall-reject' })).catch(() => {}); return; }
+      vcall = { incomingSdp: msg.sdp, pendingIce: [] };
+      setVcallBar({ visible: true, text: t('vcall.incoming'), incoming: true });
+      try { navigator.vibrate?.([200, 120, 200]); } catch {}
+      return;
+    }
+    if (msg.k === 'vcall-answer' && typeof msg.sdp === 'string') {
+      if (vcall?.pc) {
+        try {
+          await vcall.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+          for (const c of (vcall.pendingIce || [])) { try { await vcall.pc.addIceCandidate(c); } catch {} }
+          vcall.pendingIce = [];
+        } catch { endVoiceCall(true); }
+      }
+      return;
+    }
+    if (msg.k === 'vcall-ice' && msg.cand) {
+      if (vcall?.pc && vcall.pc.remoteDescription) {
+        try { await vcall.pc.addIceCandidate(msg.cand); } catch {}
+      } else if (vcall) {
+        vcall.pendingIce = vcall.pendingIce || [];
+        vcall.pendingIce.push(msg.cand);
+      }
+      return;
+    }
+    if (msg.k === 'vcall-end' || msg.k === 'vcall-reject') {
+      if (msg.k === 'vcall-reject') toast(t('vcall.declined'), 3000);
+      endVoiceCall(false);
       return;
     }
     if (msg.k === 'pq-init' && msg.alg === 'ML-KEM-768' && typeof msg.ek === 'string') {
@@ -2018,6 +2313,7 @@ document.querySelectorAll('.btn-back').forEach((b) => {
 async function closeActiveChatAndLeave() {
   stopLocalTyping(false);
   stopVoiceRecording(true);
+  endVoiceCall(true);
   closeAttachMenu();
   if (activeConn?.channel && !activeConn.gone && activeConn.channel.readyState === 'open') {
     try {
@@ -2325,6 +2621,7 @@ $('menu-save-contact').addEventListener('click', () => {
     wake: activeConn.peerWake,
     wakeCapHash: activeConn.myWakeCapHash,
   });
+  refreshChatContactButton();
   if (fp && isHistoryEnabled() && sessionHistoryBuf.length) {
     const snapshot = sessionHistoryBuf.slice();
     (async () => {

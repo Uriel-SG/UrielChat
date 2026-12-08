@@ -333,9 +333,22 @@
         <div id="chat-peer-name" class="chat-peer-name">—</div>
         <div id="chat-peer-status" class="chat-peer-status"><span class="dot dot-off"></span> <span data-i18n="chat.connecting">connecting…</span></div>
       </div>
+      <button id="btn-voice-call" type="button" class="icon-btn" aria-label="Voice call" title="Voice call" data-i18n-aria="vcall.btn" data-i18n-title="vcall.btn"><svg class="uc-ico uc-ico-md" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button>
+      <button id="btn-chat-contact" type="button" class="icon-btn chat-contact-btn" aria-label="Save contact" title="Save contact" data-i18n-aria="menu.saveContact" data-i18n-title="menu.saveContact"><svg id="ico-contact-add" class="uc-ico uc-ico-md" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg><svg id="ico-contact-saved" class="uc-ico uc-ico-md" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><polyline points="17 11 19 13 23 9"/></svg></button>
       <button id="btn-verify" class="icon-btn shield" aria-label="Verify security" data-i18n-aria="nav.verify"><svg class="uc-ico uc-ico-md" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></button>
       <button id="btn-chat-menu" class="icon-btn" aria-label="Menu" data-i18n-aria="nav.menu">⋯</button>
     </header>
+    <div id="voice-call-bar" class="voice-call-bar" hidden>
+      <span class="vcall-dot" aria-hidden="true"></span>
+      <span id="vcall-status" class="vcall-status">Voice call</span>
+      <div class="vcall-actions">
+        <button id="btn-vcall-accept" type="button" class="vcall-btn vcall-accept" hidden data-i18n="ring.answer">Answer</button>
+        <button id="btn-vcall-reject" type="button" class="vcall-btn vcall-danger" hidden data-i18n="ring.ignore">Decline</button>
+        <button id="btn-vcall-mute" type="button" class="vcall-btn" hidden data-i18n="vcall.mute">Mute</button>
+        <button id="btn-vcall-hangup" type="button" class="vcall-btn vcall-danger" hidden data-i18n="vcall.end">End</button>
+      </div>
+    </div>
+    <audio id="remote-call-audio" autoplay playsinline hidden></audio>
     <main id="chat-log" class="chat-log" aria-live="polite"></main>
     <div id="chat-warn" class="chat-warn" hidden></div>
     <input id="input-file" type="file" hidden />
@@ -364,8 +377,8 @@
     <form id="form-compose" class="composer" autocomplete="off">
       <button id="btn-attach" type="button" class="icon-btn attach-btn" aria-label="Attach file"
               title="Send encrypted image/file (EXIF stripped)" data-i18n-title="chat.attachTitle"><svg class="uc-ico uc-ico-md" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
-      <input id="input-message" type="text" maxlength="4000" placeholder="Message…"
-             data-i18n-placeholder="chat.msgPh" autocomplete="off" enterkeyhint="send" />
+      <textarea id="input-message" rows="1" maxlength="4000" placeholder="Message…"
+                data-i18n-placeholder="chat.msgPh" autocomplete="off"></textarea>
       <button id="btn-send" type="submit" class="send-btn" aria-label="Send">➤</button>
     </form>
   </section>
@@ -548,6 +561,13 @@
     </span>
   </div>
   <input id="input-backup-file" type="file" accept=".urielbackup,.json,application/json,application/octet-stream" hidden />
+  <div id="img-lightbox" class="img-lightbox" role="dialog" aria-modal="true" hidden>
+    <div class="img-lightbox-bar">
+      <a id="btn-lightbox-dl" class="btn btn-primary" download data-i18n="chat.downloadBtn">Download</a>
+      <button id="btn-lightbox-close" type="button" class="icon-btn" aria-label="Close">✕</button>
+    </div>
+    <img id="img-lightbox-img" class="img-lightbox-img" alt="" />
+  </div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <script type="module" src="./js/main.js"></script>

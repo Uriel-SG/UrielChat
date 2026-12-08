@@ -526,7 +526,7 @@
 .composer {
   flex: none;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 8px;
   padding: 10px max(12px, var(--sar), calc((100% - 720px) / 2)) calc(12px + var(--sab)) max(12px, var(--sal), calc((100% - 720px) / 2));
   border-top: 1px solid var(--line);
@@ -534,16 +534,23 @@
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }
-.composer input {
+.composer input,
+.composer textarea {
   flex: 1;
   min-width: 0;
   background: rgba(12, 19, 34, 0.9);
   border: 1px solid var(--line);
   border-radius: 22px;
-  padding: 11px 16px;
+  padding: 10px 16px;
   outline: none;
+  resize: none;
+  line-height: 1.38;
+  max-height: 124px;
+  overflow-y: auto;
+  font-size: 16px;
 }
-.composer input:focus { border-color: var(--steel); }
+.composer input:focus,
+.composer textarea:focus { border-color: var(--steel); }
 .send-btn {
   width: 44px;
   height: 44px;
@@ -1115,4 +1122,74 @@
   flex-direction: column;
   gap: 8px;
   margin-top: 6px;
+}
+
+
+/* ---------- chat contact quick button, voice call bar, image lightbox ---------- */
+.chat-contact-btn.saved { color: var(--ok); }
+.chat-contact-btn svg[hidden] { display: none !important; }
+.msg-file-img { cursor: zoom-in; }
+
+.voice-call-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px max(14px, var(--sar)) 9px max(14px, var(--sal));
+  background: rgba(12, 26, 46, 0.96);
+  border-bottom: 1px solid rgba(127, 163, 217, 0.35);
+}
+.voice-call-bar[hidden] { display: none !important; }
+.vcall-dot {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: var(--ok); box-shadow: 0 0 8px var(--ok);
+  animation: voice-pulse 1.2s ease-in-out infinite; flex: none;
+}
+.vcall-status {
+  flex: 1; min-width: 0;
+  font-family: var(--mono); font-size: 12.5px; color: #eaf2ff;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.vcall-actions { display: flex; gap: 6px; flex: none; }
+.vcall-btn {
+  padding: 6px 12px; border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: rgba(127, 163, 217, 0.14);
+  color: #eef4fc; font: inherit; font-size: 12px; font-weight: 600;
+  cursor: pointer;
+}
+.vcall-btn[hidden] { display: none !important; }
+.vcall-btn.vcall-accept { background: rgba(34, 197, 94, 0.25); border-color: rgba(74, 222, 128, 0.6); color: #dcfce7; }
+.vcall-btn.vcall-danger { background: rgba(239, 68, 68, 0.24); border-color: rgba(248, 113, 113, 0.6); color: #fee2e2; }
+.vcall-btn.muted { background: rgba(245, 158, 11, 0.22); border-color: rgba(251, 191, 36, 0.55); color: #fef3c7; }
+
+.img-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(2, 5, 11, 0.94);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: calc(14px + var(--sat)) max(14px, var(--sar)) calc(18px + var(--sab)) max(14px, var(--sal));
+}
+.img-lightbox[hidden] { display: none !important; }
+.img-lightbox-bar {
+  position: absolute;
+  top: calc(12px + var(--sat));
+  right: max(14px, var(--sar));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  z-index: 2;
+}
+.img-lightbox-img {
+  max-width: 100%;
+  max-height: 82vh;
+  border-radius: 10px;
+  object-fit: contain;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.75);
 }
