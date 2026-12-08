@@ -562,7 +562,7 @@ const DICT = {
     'contacts.noneActive': 'Nessun contatto attivo',
     'contacts.searchPh': 'Cerca contatti…',
     'contacts.sortAria': 'Ordina contatti',
-    'contacts.sortRecent': 'Data di accoppiamento',
+    'contacts.sortRecent': 'Data di aggiunta',
     'contacts.sortFrequent': 'Più frequenti',
     'contacts.sortAlpha': 'Ordine alfabetico (A–Z)',
     'contacts.noMatch': 'Nessun contatto corrisponde alla ricerca.',
