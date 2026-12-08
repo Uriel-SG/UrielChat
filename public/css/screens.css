@@ -1022,3 +1022,97 @@
   padding: 10px 12px;
   margin-bottom: 4px;
 }
+
+
+/* ---------- onboarding wizard ---------- */
+.wiz-card {
+  justify-content: flex-start;
+  text-align: left;
+  gap: 16px;
+}
+.wiz-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-bottom: 4px;
+}
+.wiz-dots {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.wiz-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(127, 163, 217, 0.24);
+  transition: background 0.2s ease, width 0.2s ease;
+}
+.wiz-dot.active {
+  width: 22px;
+  border-radius: 999px;
+  background: var(--steel-bright);
+}
+.wiz-skip-link {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: 0;
+  color: var(--text-dim);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+.wiz-step {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.wiz-step[hidden] { display: none !important; }
+.wiz-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wiz-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+}
+.wiz-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: rgba(127, 163, 217, 0.1);
+  border: 1px solid var(--line-strong);
+  color: var(--steel-bright);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.wiz-item strong {
+  display: block;
+  font-size: 14px;
+  color: #f4f8ff;
+  margin-bottom: 2px;
+}
+.wiz-item p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+.wiz-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}

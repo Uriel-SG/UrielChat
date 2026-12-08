@@ -54,6 +54,93 @@
     </div>
   </section>
 
+  <!-- ============ ONBOARDING WIZARD (Tour -> PIN -> Biometria -> Notifiche) ============ -->
+  <section id="screen-welcome" class="screen" aria-label="Setup guide">
+    <div class="center-card wiz-card">
+      <div class="wiz-head">
+        <div class="wiz-dots" aria-hidden="true">
+          <span id="wiz-dot-1" class="wiz-dot active"></span>
+          <span id="wiz-dot-2" class="wiz-dot"></span>
+          <span id="wiz-dot-3" class="wiz-dot"></span>
+        </div>
+        <button id="btn-wiz-skip-all" type="button" class="wiz-skip-link" data-i18n="wiz.skip">Skip</button>
+      </div>
+
+      <!-- Step 1: Quick Tour -->
+      <div id="wiz-step-tour" class="wiz-step">
+        <h2 class="step-title" data-i18n="wiz.tourTitle">How UrielChat works</h2>
+        <p class="explain" data-i18n="wiz.tourSub">Zero servers, direct P2P. Three steps to get started:</p>
+        <div class="wiz-list">
+          <div class="wiz-item">
+            <span class="wiz-ico" aria-hidden="true"><svg class="uc-ico uc-ico-md" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v7h-7"/></svg></span>
+            <div>
+              <strong data-i18n="wiz.s1H">Host a chat</strong>
+              <p data-i18n="wiz.s1P">Generate a link, QR or code and share it with your contact.</p>
+            </div>
+          </div>
+          <div class="wiz-item">
+            <span class="wiz-ico" aria-hidden="true"><svg class="uc-ico uc-ico-md" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></span>
+            <div>
+              <strong data-i18n="wiz.s2H">Join a chat</strong>
+              <p data-i18n="wiz.s2P">Tap the invite link or scan/paste the code — chat opens automatically.</p>
+            </div>
+          </div>
+          <div class="wiz-item">
+            <span class="wiz-ico" aria-hidden="true"><svg class="uc-ico uc-ico-md" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
+            <div>
+              <strong data-i18n="wiz.s3H">Save contact</strong>
+              <p data-i18n="wiz.s3P">Once connected, tap Menu (⋯) → Save contact to call again anytime without QR.</p>
+            </div>
+          </div>
+        </div>
+        <div class="wiz-actions">
+          <button id="btn-wiz-tour-next" type="button" class="btn btn-primary btn-block" data-i18n="wiz.next">Continue</button>
+        </div>
+      </div>
+
+      <!-- Step 2: Optional PIN -->
+      <div id="wiz-step-pin" class="wiz-step" hidden>
+        <h2 class="step-title" data-i18n="wiz.pinTitle">Protect with a PIN (recommended)</h2>
+        <p class="explain" data-i18n="wiz.pinSub">Encrypts your saved contacts locally and locks UrielChat on this device. You can skip and set it later in Settings.</p>
+        <form id="form-wiz-pin" autocomplete="off">
+          <label class="field">
+            <span data-i18n="wiz.pinLabel">PIN (min 4 digits)</span>
+            <input id="input-wiz-pin" type="password" inputmode="numeric" minlength="4" maxlength="32" placeholder="••••" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span data-i18n="wiz.pinConfirmLabel">Confirm PIN</span>
+            <input id="input-wiz-pin2" type="password" inputmode="numeric" minlength="4" maxlength="32" placeholder="••••" autocomplete="off" />
+          </label>
+          <p id="wiz-pin-err" class="status-line"></p>
+          <div class="wiz-actions">
+            <button id="btn-wiz-pin-save" type="submit" class="btn btn-primary btn-block" data-i18n="wiz.pinSave">Set PIN</button>
+            <button id="btn-wiz-pin-skip" type="button" class="btn btn-ghost btn-block" data-i18n="wiz.skipStep">Skip for now</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Step 2b: Optional Biometrics -->
+      <div id="wiz-step-bio" class="wiz-step" hidden>
+        <h2 class="step-title" data-i18n="wiz.bioTitle">Enable biometric unlock?</h2>
+        <p class="explain" data-i18n="wiz.bioSub">Your device supports fingerprint or Face ID unlock. Enable it to unlock UrielChat faster while keeping PIN protection.</p>
+        <div class="wiz-actions">
+          <button id="btn-wiz-bio-enable" type="button" class="btn btn-primary btn-block" data-i18n="wiz.bioEnable">Enable biometrics</button>
+          <button id="btn-wiz-bio-skip" type="button" class="btn btn-ghost btn-block" data-i18n="wiz.skipStep">Skip for now</button>
+        </div>
+      </div>
+
+      <!-- Step 3: Optional Notifications -->
+      <div id="wiz-step-notif" class="wiz-step" hidden>
+        <h2 class="step-title" data-i18n="wiz.notifTitle">Enable notifications</h2>
+        <p class="explain" data-i18n="wiz.notifSub">Allow notifications to get alerted when a saved contact calls you. For closed-app calls, remember to also enable Wake Worker in Settings (⚙).</p>
+        <div class="wiz-actions">
+          <button id="btn-wiz-notif-enable" type="button" class="btn btn-primary btn-block" data-i18n="notif.firstOk">Enable</button>
+          <button id="btn-wiz-notif-skip" type="button" class="btn btn-ghost btn-block" data-i18n="wiz.finish">Go to UrielChat</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- ============ HOME ============ -->
   <section id="screen-home" class="screen" aria-label="Home">
     <header class="app-bar">

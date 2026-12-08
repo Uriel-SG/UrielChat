@@ -306,10 +306,108 @@ $('form-onboarding').addEventListener('submit', async (e) => {
   }
   try {
     identity = await createIdentity(alias);
-    await enterHome();
+    if ((typeof navigator !== 'undefined' && navigator.webdriver) || pendingDeepLinkInvite) {
+      await enterHome();
+    } else {
+      startOnboardingWizard();
+    }
   } catch (err) {
     toast(t('onb.errFail', { err: errMsg(err) }), 6000);
   }
+});
+
+let wizPinValue = '';
+
+function setWizardStep(stepName) {
+  const steps = ['tour', 'pin', 'bio', 'notif'];
+  for (const s of steps) {
+    const el = $('wiz-step-' + s);
+    if (el) el.hidden = (s !== stepName);
+  }
+  const activeDot = stepName === 'tour' ? 1 : (stepName === 'pin' || stepName === 'bio') ? 2 : 3;
+  for (let i = 1; i <= 3; i++) {
+    $('wiz-dot-' + i)?.classList.toggle('active', i === activeDot);
+  }
+}
+
+function startOnboardingWizard() {
+  wizPinValue = '';
+  if ($('input-wiz-pin')) $('input-wiz-pin').value = '';
+  if ($('input-wiz-pin2')) $('input-wiz-pin2').value = '';
+  if ($('wiz-pin-err')) $('wiz-pin-err').textContent = '';
+  setWizardStep('tour');
+  showScreen('screen-welcome');
+}
+
+async function goToWizardNotifOrHome() {
+  if ('Notification' in window && Notification.permission === 'default') {
+    setWizardStep('notif');
+  } else {
+    try { localStorage.setItem('urielchat_notif_asked_v1', '1'); } catch {}
+    await enterHome();
+  }
+}
+
+$('btn-wiz-skip-all').addEventListener('click', async () => {
+  wizPinValue = '';
+  await enterHome();
+});
+$('btn-wiz-tour-next').addEventListener('click', () => { setWizardStep('pin'); });
+$('btn-wiz-pin-skip').addEventListener('click', () => { goToWizardNotifOrHome(); });
+
+$('form-wiz-pin').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const pin = $('input-wiz-pin').value.trim();
+  const pin2 = $('input-wiz-pin2').value.trim();
+  const errEl = $('wiz-pin-err');
+  if (pin.length < 4) { errEl.textContent = t('wiz.pinShort'); return; }
+  if (pin !== pin2) { errEl.textContent = t('wiz.pinMismatch'); return; }
+  errEl.textContent = '';
+  try {
+    await setupLock({ pin, duressPin: '' });
+    contactsCache = await loadVaultContacts();
+    refreshLockUI();
+    toast(t('lock.pinOk'));
+    wizPinValue = pin;
+    $('input-wiz-pin').value = '';
+    $('input-wiz-pin2').value = '';
+    const bioOk = await isBiometricSupported().catch(() => false);
+    if (bioOk) setWizardStep('bio');
+    else await goToWizardNotifOrHome();
+  } catch (err) {
+    errEl.textContent = t('lock.pinErr', { err: errMsg(err) });
+  }
+});
+
+$('btn-wiz-bio-enable').addEventListener('click', async () => {
+  if (!wizPinValue) { await goToWizardNotifOrHome(); return; }
+  try {
+    await enableBiometricLock({ pin: wizPinValue, alias: identity?.alias || 'UrielChat' });
+    refreshLockUI();
+    toast(t('lock.bioOkToast'));
+  } catch (err) {
+    toast(t('lock.bioErrToast', { err: errMsg(err) }), 6000);
+  } finally {
+    wizPinValue = '';
+    await goToWizardNotifOrHome();
+  }
+});
+$('btn-wiz-bio-skip').addEventListener('click', async () => {
+  wizPinValue = '';
+  await goToWizardNotifOrHome();
+});
+
+$('btn-wiz-notif-enable').addEventListener('click', async () => {
+  try { localStorage.setItem('urielchat_notif_asked_v1', '1'); } catch {}
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm === 'granted') toast(t('notif.firstEnabled'), 6000);
+  } catch { /* negato */ }
+  await enterHome();
+});
+$('btn-wiz-notif-skip').addEventListener('click', async () => {
+  try { localStorage.setItem('urielchat_notif_asked_v1', '1'); } catch {}
+  await enterHome();
 });
 
 async function enterHome() {
