@@ -5,7 +5,7 @@
  * textContent (CSP senza inline e anti-XSS by design).
  */
 
-import { createIdentity, loadIdentity, sanitizeAlias } from './crypto/identity.js';
+import { createIdentity, loadIdentity, sanitizeAlias, exportIdentityKeys, importIdentityKeys } from './crypto/identity.js';
 import { formatFingerprint, safetyNumber, toHex, enc, sha256 } from './crypto/util.js';
 import { encryptMessage, decryptMessage, destroySession, mixPqSecret } from './crypto/session.js';
 import {
@@ -30,8 +30,11 @@ import { dbWipeAll } from './store/db.js';
 import {
   HISTORY_KEY, MAX_HISTORY_FILE_BYTES, isHistoryEnabled, setHistoryEnabled,
   hasContactHistory, loadContactHistory, appendHistoryEntry,
-  deleteHistoryEntry, clearContactHistory,
+  deleteHistoryEntry, clearContactHistory, replaceContactHistory,
 } from './store/history.js';
+import {
+  validateBackupPassword, encryptBackupPayload, decryptBackupPayload,
+} from './store/backup.js';
 import {
   CONTACTS_KEY, normalizeContactsList, loadVaultContacts, saveVaultContacts,
   isLockEnabled, isVaultUnlocked, setupLock, clearLock, verifyPin,
@@ -2663,6 +2666,178 @@ $('btn-home-guide').addEventListener('click', () => {
 });
 $('btn-home-support').addEventListener('click', () => {
   window.open('https://chat.urielsec.com/#links', '_blank', 'noopener,noreferrer');
+});
+
+/* ---------- backup cifrato (salva / ripristina) ---------- */
+
+async function exportEncryptedBackup() {
+  if (!identity) return;
+  const pw = await promptModal(t('backup.pwAsk'), {
+    title: t('backup.exportTitle'),
+    inputType: 'password',
+    placeholder: '••••••••••',
+  });
+  if (pw === null) return;
+  if (!validateBackupPassword(pw).ok) {
+    toast(t('backup.pwWeak'), 7000);
+    return;
+  }
+  const pw2 = await promptModal(t('backup.pwConfirm'), {
+    title: t('backup.exportTitle'),
+    inputType: 'password',
+    placeholder: '••••••••••',
+  });
+  if (pw2 === null) return;
+  if (pw !== pw2) {
+    toast(t('backup.pwMismatch'), 5000);
+    return;
+  }
+  try {
+    const contacts = loadContacts().map((c) => {
+      const copy = { ...c };
+      delete copy.wakeCapHash;
+      return copy;
+    });
+    const history = {};
+    let msgCount = 0;
+    for (const c of contacts) {
+      if (!c.fingerprint) continue;
+      const entries = await loadContactHistory(c.fingerprint);
+      if (entries.length) {
+        history[c.fingerprint] = entries;
+        msgCount += entries.length;
+      }
+    }
+    const identityKeys = await exportIdentityKeys(identity);
+    const pushCfg = loadPushConfig();
+    const payload = {
+      v: 1,
+      exportedAt: Date.now(),
+      alias: identity.alias,
+      identityKeys,
+      contacts,
+      history,
+      settings: {
+        stun: useStun(),
+        relay: getRelayUrl(),
+        transport: getTransportMode(),
+        historyEnabled: isHistoryEnabled(),
+        pushUrl: pushCfg.url || '',
+        pushVapid: pushCfg.vapid || '',
+        pushAdmin: pushCfg.adminSecret || '',
+      },
+    };
+    const encrypted = await encryptBackupPayload(payload, pw);
+    const blob = new Blob([encrypted], { type: 'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    const now = new Date();
+    const stamp = now.getFullYear()
+      + String(now.getMonth() + 1).padStart(2, '0')
+      + String(now.getDate()).padStart(2, '0') + '-'
+      + String(now.getHours()).padStart(2, '0')
+      + String(now.getMinutes()).padStart(2, '0');
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'urielchat-backup-' + stamp + '.urielbackup';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast(t(identityKeys ? 'backup.exportOk' : 'backup.exportOkLegacy', { n: contacts.length, m: msgCount }), 7000);
+  } catch (err) {
+    toast(t('backup.exportErr', { err: errMsg(err) }), 6000);
+  }
+}
+
+async function handleBackupImportFile(file) {
+  if (!file) return;
+  let rawText;
+  try { rawText = await file.text(); } catch (err) {
+    toast(t('backup.importErr', { err: errMsg(err) }), 6000);
+    return;
+  }
+  const pw = await promptModal(t('backup.importPwAsk'), {
+    title: t('backup.importTitle'),
+    inputType: 'password',
+    placeholder: '••••••••••',
+  });
+  if (pw === null) return;
+  let data;
+  try {
+    data = await decryptBackupPayload(rawText, pw);
+  } catch (err) {
+    toast(t('backup.importErr', { err: errMsg(err) }), 6000);
+    return;
+  }
+  const contacts = Array.isArray(data.contacts) ? normalizeContactsList(data.contacts) : [];
+  const historyMap = (data.history && typeof data.history === 'object') ? data.history : {};
+  let msgCount = 0;
+  for (const fp of Object.keys(historyMap)) {
+    if (Array.isArray(historyMap[fp])) msgCount += historyMap[fp].length;
+  }
+  const alias = String(data.alias || 'UrielChat');
+  if (identity) {
+    const ok = await confirmModal(t('backup.importConfirm', { alias, n: contacts.length, m: msgCount }), {
+      title: t('backup.importTitle'),
+      danger: true,
+    });
+    if (!ok) return;
+  }
+  try {
+    teardownConnection();
+    stopRinging();
+    if (data.identityKeys?.ecdsaJwk && data.identityKeys?.ecdhJwk) {
+      identity = await importIdentityKeys({ alias, ...data.identityKeys });
+    } else if (!identity) {
+      identity = await createIdentity(alias);
+    }
+    const cleanContacts = contacts.map((c) => {
+      const copy = { ...c };
+      delete copy.wakeCapHash;
+      return copy;
+    });
+    saveContacts(cleanContacts);
+    for (const [fp, entries] of Object.entries(historyMap)) {
+      if (Array.isArray(entries) && entries.length) {
+        await replaceContactHistory(fp, entries);
+      }
+    }
+    if (data.settings && typeof data.settings === 'object') {
+      if (typeof data.settings.historyEnabled === 'boolean') setHistoryEnabled(data.settings.historyEnabled);
+      if (typeof data.settings.stun === 'boolean') localStorage.setItem(STUN_KEY, data.settings.stun ? '1' : '0');
+      if (typeof data.settings.relay === 'string') localStorage.setItem(RELAY_KEY, data.settings.relay);
+      if (typeof data.settings.transport === 'string') localStorage.setItem(TRANSPORT_KEY, data.settings.transport);
+      if (data.settings.pushUrl || data.settings.pushVapid) {
+        savePushConfig({
+          url: data.settings.pushUrl || '',
+          vapid: data.settings.pushVapid || '',
+          adminSecret: data.settings.pushAdmin || '',
+          on: false,
+        });
+      }
+    }
+    await enterHome();
+    toast(t('backup.importOk', { n: cleanContacts.length, m: msgCount }), 6000);
+  } catch (err) {
+    toast(t('backup.importErr', { err: errMsg(err) }), 6000);
+  }
+}
+
+function triggerBackupImportPicker() {
+  const input = $('input-backup-file');
+  if (!input) return;
+  input.value = '';
+  input.click();
+}
+
+$('btn-backup-export').addEventListener('click', exportEncryptedBackup);
+$('btn-backup-import').addEventListener('click', triggerBackupImportPicker);
+$('btn-home-import').addEventListener('click', triggerBackupImportPicker);
+$('btn-onb-import').addEventListener('click', triggerBackupImportPicker);
+$('input-backup-file').addEventListener('change', () => {
+  const f = $('input-backup-file').files?.[0];
+  $('input-backup-file').value = '';
+  if (f) handleBackupImportFile(f);
 });
 
 /* ---------- impostazioni & wipe ---------- */

@@ -164,19 +164,19 @@
   border: 1px solid var(--line);
   border-top: 2px solid var(--steel-deep);
   border-radius: var(--radius);
-  padding: 16px;
+  padding: 13px 16px;
   text-align: center;
   clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, var(--cut) 100%, 0 calc(100% - var(--cut)));
 }
 .home-alias {
   font-family: var(--display);
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 600;
   letter-spacing: 0.02em;
   color: #fff;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
-.home-actions { display: flex; flex-direction: column; gap: 10px; }
+.home-actions { display: flex; flex-direction: column; gap: 8px; }
 .action-card {
   display: grid;
   grid-template-columns: 44px 1fr auto;
@@ -184,8 +184,8 @@
   column-gap: 14px;
   row-gap: 2px;
   text-align: left;
-  min-height: 62px;
-  padding: 12px 14px;
+  min-height: 58px;
+  padding: 10px 14px;
   background: var(--bg-elev);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);

@@ -132,3 +132,9 @@ export async function clearContactHistory(fp) {
   if (!fp) return;
   return queueContactOp(fp, () => dbDelete('history', fp));
 }
+
+export async function replaceContactHistory(fp, entries) {
+  if (!fp || !Array.isArray(entries)) return;
+  const clean = entries.filter((e) => e && typeof e.id === 'string').slice(-MAX_ENTRIES_PER_CONTACT);
+  return queueContactOp(fp, () => writeEntriesUnlocked(fp, clean));
+}

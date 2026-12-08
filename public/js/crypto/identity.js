@@ -37,9 +37,9 @@ export function sanitizeAlias(raw) {
 export async function createIdentity(alias) {
   const cleanAlias = sanitizeAlias(alias);
   const ecdsaPair = await crypto.subtle.generateKey(
-    { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+    { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const ecdhPair = await crypto.subtle.generateKey(
-    { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    { name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
 
   const ecdsaPubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', ecdsaPair.publicKey));
   const ecdhPubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', ecdhPair.publicKey));
@@ -69,6 +69,55 @@ export async function loadIdentity() {
 /** Distrugge l'identità (wipe) */
 export async function destroyIdentity() {
   await dbDelete(STORE, 'me');
+}
+
+/**
+ * Esporta le chiavi private in formato JWK per il backup cifrato (solo se
+ * l'identità è stata creata con chiavi esportabili; ritorna null per profili legacy).
+ */
+export async function exportIdentityKeys(identity) {
+  if (!identity?.ecdsaPriv?.extractable || !identity?.ecdhPriv?.extractable) return null;
+  const ecdsaJwk = await crypto.subtle.exportKey('jwk', identity.ecdsaPriv);
+  const ecdhJwk = await crypto.subtle.exportKey('jwk', identity.ecdhPriv);
+  return { ecdsaJwk, ecdhJwk, createdAt: identity.createdAt || Date.now() };
+}
+
+/**
+ * Ripristina un'identità completa da JWK esportati in un backup cifrato.
+ */
+export async function importIdentityKeys({ alias, ecdsaJwk, ecdhJwk, createdAt }) {
+  const cleanAlias = sanitizeAlias(alias);
+  if (!ecdsaJwk?.d || !ecdsaJwk?.x || !ecdsaJwk?.y || !ecdhJwk?.d || !ecdhJwk?.x || !ecdhJwk?.y) {
+    throw new Error('chiavi di identità non valide nel backup');
+  }
+  const ecdsaPriv = await crypto.subtle.importKey(
+    'jwk', ecdsaJwk, { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
+  const ecdsaPubJwk = { kty: ecdsaJwk.kty, crv: ecdsaJwk.crv, x: ecdsaJwk.x, y: ecdsaJwk.y, ext: true };
+  const ecdsaPub = await crypto.subtle.importKey(
+    'jwk', ecdsaPubJwk, { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']);
+
+  const ecdhPriv = await crypto.subtle.importKey(
+    'jwk', ecdhJwk, { name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const ecdhPubJwk = { kty: ecdhJwk.kty, crv: ecdhJwk.crv, x: ecdhJwk.x, y: ecdhJwk.y, ext: true };
+  const ecdhPub = await crypto.subtle.importKey(
+    'jwk', ecdhPubJwk, { name: 'ECDH', namedCurve: 'P-256' }, true, []);
+
+  const ecdsaPubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', ecdsaPub));
+  const ecdhPubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', ecdhPub));
+  const fpBytes = await sha256(concat(ecdsaPubRaw, ecdhPubRaw));
+  const fingerprint = toHex(fpBytes);
+
+  const identity = {
+    alias: cleanAlias,
+    fingerprint,
+    ecdsaPubRaw,
+    ecdhPubRaw,
+    ecdsaPriv,
+    ecdhPriv,
+    createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+  };
+  await dbPut(STORE, identity, 'me');
+  return identity;
 }
 
 /**
