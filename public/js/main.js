@@ -1742,7 +1742,7 @@ async function flushPendingOutbox(peerFp) {
 let vcall = null;
 let vcallTimerId = null;
 
-function setVcallBar({ visible = false, text = '', incoming = false, active = false, muted = false } = {}) {
+function setVcallBar({ visible = false, text = '', incoming = false, active = false, muted = false, speaker = false } = {}) {
   const bar = $('voice-call-bar');
   if (!bar) return;
   bar.hidden = !visible;
@@ -1753,6 +1753,11 @@ function setVcallBar({ visible = false, text = '', incoming = false, active = fa
     $('btn-vcall-mute').hidden = !active;
     $('btn-vcall-mute').classList.toggle('muted', Boolean(muted));
     $('btn-vcall-mute').textContent = muted ? t('vcall.unmute') : t('vcall.mute');
+  }
+  if ($('btn-vcall-speaker')) {
+    $('btn-vcall-speaker').hidden = !active;
+    $('btn-vcall-speaker').classList.toggle('vcall-accept', Boolean(speaker));
+    $('btn-vcall-speaker').textContent = speaker ? t('vcall.speakerOn') : t('vcall.speaker');
   }
   if ($('btn-vcall-hangup')) $('btn-vcall-hangup').hidden = !(active || (!incoming && visible));
 }
@@ -1786,6 +1791,7 @@ function startVcallTimer() {
       text: t('vcall.active', { t: formatVoiceTime(Date.now() - startMs) }),
       active: true,
       muted: vcall.muted,
+      speaker: vcall.speaker,
     });
   };
   tick();
@@ -1805,6 +1811,7 @@ async function setupVcallPc(stream) {
     const audioEl = $('remote-call-audio');
     if (audioEl && ev.streams?.[0]) {
       audioEl.srcObject = ev.streams[0];
+      audioEl.volume = vcall?.speaker ? 1.0 : 0.35;
       audioEl.play().catch(() => {});
     }
   };
@@ -1885,6 +1892,16 @@ $('btn-vcall-mute').addEventListener('click', () => {
   if ($('btn-vcall-mute')) {
     $('btn-vcall-mute').classList.toggle('muted', vcall.muted);
     $('btn-vcall-mute').textContent = vcall.muted ? t('vcall.unmute') : t('vcall.mute');
+  }
+});
+$('btn-vcall-speaker').addEventListener('click', () => {
+  if (!vcall) return;
+  vcall.speaker = !vcall.speaker;
+  const audioEl = $('remote-call-audio');
+  if (audioEl) audioEl.volume = vcall.speaker ? 1.0 : 0.35;
+  if ($('btn-vcall-speaker')) {
+    $('btn-vcall-speaker').classList.toggle('vcall-accept', vcall.speaker);
+    $('btn-vcall-speaker').textContent = vcall.speaker ? t('vcall.speakerOn') : t('vcall.speaker');
   }
 });
 
