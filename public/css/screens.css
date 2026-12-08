@@ -386,6 +386,11 @@
   flex-direction: column;
   gap: 8px;
 }
+.history-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
 .msg {
   max-width: min(80%, 520px);
   padding: 10px 14px;
