@@ -38,7 +38,7 @@ import {
 } from './store/backup.js';
 import {
   CONTACTS_KEY, normalizeContactsList, loadVaultContacts, saveVaultContacts,
-  isLockEnabled, isVaultUnlocked, setupLock, clearLock, verifyPin,
+  isLockEnabled, isVaultUnlocked, lockVault, setupLock, clearLock, verifyPin,
   isBiometricSupported, isBiometricEnabled, enableBiometricLock,
   unlockWithBiometric, disableBiometricLock,
 } from './store/vault.js';
@@ -248,6 +248,7 @@ const IGNORE_MS = 5 * 60000;    // dopo "Ignora" niente banner da quel contatto 
 const STUN_KEY = 'urielchat-stun-v1';
 const RELAY_ONLY_KEY = 'urielchat-relay-only-v1';
 const TOR_MODE_KEY = 'urielchat-tor-mode-v1';
+const AUTO_LOCK_KEY = 'urielchat-autolock-v1';
 const ICE_KEY = 'urielchat-ice-v1';
 const TRANSPORT_KEY = 'urielchat-transport-v1';
 const DEFAULT_PUSH_URL = 'https://wake.urielsec.com';
@@ -259,6 +260,14 @@ function useTorMode() { return Boolean($('toggle-tor-mode')?.checked) || !isWebR
 function createWssChatTransport() {
   const custom = getRelayUrl();
   return createRendezvousTransport(custom || DEFAULT_WSS_CHAT_URL, { mode: 'node-ws' });
+}
+function createEffectiveRendezvousTransport({ forceWss = false } = {}) {
+  const custom = getRelayUrl();
+  const mode = getTransportMode();
+  if (custom) return createRendezvousTransport(custom, { mode });
+  if (mode === 'nostr') return createRendezvousTransport('', { mode: 'nostr' });
+  if (forceWss || useTorMode()) return createRendezvousTransport(DEFAULT_WSS_CHAT_URL, { mode: 'node-ws' });
+  return createRendezvousTransport('', { mode });
 }
 try { $('toggle-stun').checked = localStorage.getItem(STUN_KEY) !== '0'; } catch { /* storage bloccato */ }
 $('toggle-stun').addEventListener('change', () => {
@@ -290,6 +299,8 @@ if ($('toggle-tor-mode')) {
       return;
     }
     try { localStorage.setItem(TOR_MODE_KEY, $('toggle-tor-mode').checked ? '1' : '0'); } catch {}
+    probeRelay($('input-relay-url')?.value.trim() || '');
+    restartRinging();
   });
 }
 
@@ -449,6 +460,8 @@ $('btn-wiz-notif-skip').addEventListener('click', async () => {
 });
 
 async function enterHome() {
+  lastActivityAt = Date.now();
+  hiddenAt = 0;
   $('home-alias').textContent = identity.alias;
   $('home-identity').textContent = t('home.fpLabel', { fp: formatFingerprint(identity.fingerprint) });
   contactsCache = await loadVaultContacts();
@@ -672,9 +685,7 @@ async function listenAutoAnswer(conn, stillWaiting, onAnswer) {
   try {
     const roomId = await deriveInviteRoomId(conn.invite);
     if (!stillWaiting()) return;
-    const transport = (conn.wssOnly && !getRelayUrl() && getTransportMode() !== 'nostr')
-      ? createWssChatTransport()
-      : createRendezvousTransport(getRelayUrl(), { mode: getTransportMode() });
+    const transport = createEffectiveRendezvousTransport({ forceWss: Boolean(conn.wssOnly) });
     closeInviteReturnTransport();
     inviteReturnTransport = transport;
     const seen = new Set();
@@ -706,9 +717,7 @@ async function publishAutoAnswer(inviteCode, answerInvite, peerEcdhPubHex, still
   try {
     const roomId = await deriveInviteRoomId(inviteCode);
     if (!stillWaiting()) return;
-    const transport = (preferWss && !getRelayUrl() && getTransportMode() !== 'nostr')
-      ? createWssChatTransport()
-      : createRendezvousTransport(getRelayUrl(), { mode: getTransportMode() });
+    const transport = createEffectiveRendezvousTransport({ forceWss: Boolean(preferWss) });
     closeInviteReturnTransport();
     inviteReturnTransport = transport;
     await transport.ready();
@@ -1114,6 +1123,9 @@ function finishConnection(ready) {
   const known = loadContacts().find((c) => c.fingerprint === peerFingerprint);
   const peerAlias = known ? known.alias : ready.peerAlias;
   const peerPkHex = typeof peerPubKey === 'string' ? peerPubKey : (peerPubKey instanceof Uint8Array ? toHex(peerPubKey) : null);
+  const resumeInChat = $('screen-chat').classList.contains('active')
+    && Boolean(activeConn?.calling)
+    && activeConn?.peerFingerprint === peerFingerprint;
   ++flowSeq;
   accepting = false;
   chatTtlSec = 0;
@@ -1124,11 +1136,14 @@ function finishConnection(ready) {
   activeConn = {
     ...(activeConn || {}),
     pending: null,
+    calling: false,
+    gone: false,
     pc: ready.pc !== undefined ? ready.pc : (activeConn?.pc ?? null),
     channel, session, peerAlias, peerFingerprint, peerPubKey: peerPkHex, peerEcdhPubHex,
   };
 
   if (callTransport) { callTransport.close(); callTransport = null; }
+  callKick = null;
   stopWaitCountdown();
   hideCallBanner();
   stopAllCameras();
@@ -1137,27 +1152,31 @@ function finishConnection(ready) {
   setJoinSpinner(false);
 
   $('chat-peer-name').textContent = peerAlias;
-  clearLogElements($('chat-log'));
   $('chat-warn').hidden = true;
-  showScreen('screen-chat');
-  let historySlot = null;
-  if (known) {
-    historySlot = document.createElement('div');
-    historySlot.className = 'history-slot';
-    $('chat-log').appendChild(historySlot);
-  }
-  addSystemMsg(t('chat.opened', { alias: peerAlias }));
+  if (!resumeInChat) {
+    clearLogElements($('chat-log'));
+    showScreen('screen-chat');
+    let historySlot = null;
+    if (known) {
+      historySlot = document.createElement('div');
+      historySlot.className = 'history-slot';
+      $('chat-log').appendChild(historySlot);
+    }
+    addSystemMsg(t('chat.opened', { alias: peerAlias }));
 
-  if (known && historySlot) {
-    loadContactHistory(peerFingerprint).then((entries) => {
-      if (activeConn?.channel !== channel || !historySlot.isConnected) return;
-      if (!entries.length) { historySlot.remove(); return; }
-      for (const entry of entries) {
-        renderHistoryEntry(entry, { container: historySlot, fp: peerFingerprint, scroll: false });
-      }
-      addSystemMsg('— ' + t('history.banner') + ' —', historySlot);
-      $('chat-log').scrollTop = $('chat-log').scrollHeight;
-    }).catch(() => { historySlot.remove(); });
+    if (known && historySlot) {
+      loadContactHistory(peerFingerprint).then((entries) => {
+        if (activeConn?.channel !== channel || !historySlot.isConnected) return;
+        if (!entries.length) { historySlot.remove(); return; }
+        for (const entry of entries) {
+          renderHistoryEntry(entry, { container: historySlot, fp: peerFingerprint, scroll: false });
+        }
+        addSystemMsg('— ' + t('history.banner') + ' —', historySlot);
+        $('chat-log').scrollTop = $('chat-log').scrollHeight;
+      }).catch(() => { historySlot.remove(); });
+    }
+  } else {
+    addSystemMsg(t('chat.opened', { alias: peerAlias }));
   }
 
   $('input-message').disabled = false;
@@ -1171,9 +1190,9 @@ function finishConnection(ready) {
   }
   refreshChatContactButton();
   endVoiceCall(false);
-  flushPendingOutbox(peerFingerprint);
   channel.addEventListener('message', onChannelMessage);
   channel.addEventListener('close', () => onPeerGone(channel));
+  flushPendingOutbox(peerFingerprint);
   const pc = activeConn.pc;
   pc?.addEventListener?.('connectionstatechange', () => {
     if (activeConn?.channel !== channel) return;
@@ -1454,22 +1473,49 @@ function attachMessageDelete(div, { id = null, outgoing = false, fp = null, hist
   });
 }
 
-function addChatMsg(text, outgoing, { id = null, ttlSec = 0, ts = null, container = $('chat-log'), fp = null, historyOnly = false, scroll = true } = {}) {
-  const div = document.createElement('div');
-  div.className = 'msg ' + (outgoing ? 'out' : 'in');
-  div.textContent = text; // SEMPRE textContent: mai innerHTML
+function msgStatusGlyph(status) {
+  if (status === 'queued') return '⏳';
+  if (status === 'delivered') return '✓✓';
+  if (status === 'sent') return '✓';
+  return '';
+}
+
+function appendMsgMeta(div, { outgoing, ttlSec = 0, ts = null, historyOnly = false, status = null }) {
   const meta = document.createElement('span');
   meta.className = 'meta';
   meta.textContent = new Date(ts || Date.now()).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
     + (ttlSec > 0 ? ' · ⏱' + ttlSec + 's' : '');
+  if (outgoing && !historyOnly && status) {
+    const st = document.createElement('span');
+    st.className = 'msg-status' + (status === 'delivered' ? ' delivered' : '');
+    st.dataset.status = status;
+    st.textContent = msgStatusGlyph(status);
+    meta.appendChild(st);
+  }
   div.appendChild(meta);
+}
+
+function setMsgStatus(msgId, status) {
+  if (!msgId) return;
+  const el = $('chat-log')?.querySelector(`[data-msg-id="${msgId}"][data-msg-out="1"] .msg-status`);
+  if (!el) return;
+  el.dataset.status = status;
+  el.textContent = msgStatusGlyph(status);
+  el.classList.toggle('delivered', status === 'delivered');
+}
+
+function addChatMsg(text, outgoing, { id = null, ttlSec = 0, ts = null, container = $('chat-log'), fp = null, historyOnly = false, scroll = true, status = null } = {}) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + (outgoing ? 'out' : 'in');
+  div.textContent = text; // SEMPRE textContent: mai innerHTML
+  appendMsgMeta(div, { outgoing, ttlSec, ts, historyOnly, status });
   attachMessageDelete(div, { id, outgoing, fp, historyOnly });
   container.appendChild(div);
   if (scroll) container.scrollTop = container.scrollHeight;
   if (!historyOnly && ttlSec > 0) setTimeout(() => removeChatElement(div), ttlSec * 1000);
 }
 
-function addFileMsg({ name, mime, bytes }, outgoing, { id = null, ttlSec = 0, ts = null, container = $('chat-log'), fp = null, historyOnly = false, scroll = true } = {}) {
+function addFileMsg({ name, mime, bytes }, outgoing, { id = null, ttlSec = 0, ts = null, container = $('chat-log'), fp = null, historyOnly = false, scroll = true, status = null } = {}) {
   const div = document.createElement('div');
   div.className = 'msg ' + (outgoing ? 'out' : 'in');
   const label = document.createElement('div');
@@ -1499,18 +1545,14 @@ function addFileMsg({ name, mime, bytes }, outgoing, { id = null, ttlSec = 0, ts
     a.textContent = t('chat.download', { kb: Math.max(1, Math.round(bytes.length / 1024)) });
     div.appendChild(a);
   }
-  const meta = document.createElement('span');
-  meta.className = 'meta';
-  meta.textContent = new Date(ts || Date.now()).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
-    + (ttlSec > 0 ? ' · ⏱' + ttlSec + 's' : '');
-  div.appendChild(meta);
+  appendMsgMeta(div, { outgoing, ttlSec, ts, historyOnly, status });
   attachMessageDelete(div, { id, outgoing, fp, historyOnly });
   container.appendChild(div);
   if (scroll) container.scrollTop = container.scrollHeight;
   if (!historyOnly && ttlSec > 0) setTimeout(() => removeChatElement(div), ttlSec * 1000);
 }
 
-function addLocationMsg({ lat, lon, acc = null }, outgoing, { id = null, ttlSec = 0, ts = null, container = $('chat-log'), fp = null, historyOnly = false, scroll = true } = {}) {
+function addLocationMsg({ lat, lon, acc = null }, outgoing, { id = null, ttlSec = 0, ts = null, container = $('chat-log'), fp = null, historyOnly = false, scroll = true, status = null } = {}) {
   const div = document.createElement('div');
   div.className = 'msg ' + (outgoing ? 'out' : 'in');
   const box = document.createElement('div');
@@ -1531,11 +1573,7 @@ function addLocationMsg({ lat, lon, acc = null }, outgoing, { id = null, ttlSec 
   box.appendChild(coords);
   box.appendChild(link);
   div.appendChild(box);
-  const meta = document.createElement('span');
-  meta.className = 'meta';
-  meta.textContent = new Date(ts || Date.now()).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
-    + (ttlSec > 0 ? ' · ⏱' + ttlSec + 's' : '');
-  div.appendChild(meta);
+  appendMsgMeta(div, { outgoing, ttlSec, ts, historyOnly, status });
   attachMessageDelete(div, { id, outgoing, fp, historyOnly });
   container.appendChild(div);
   if (scroll) container.scrollTop = container.scrollHeight;
@@ -1713,7 +1751,7 @@ async function sendCurrentLocation() {
     const msgId = toHex(crypto.getRandomValues(new Uint8Array(8)));
     try {
       await sendEncryptedPayload(JSON.stringify({ k: 'loc', id: msgId, lat, lon, acc, ttl }));
-      addLocationMsg({ lat, lon, acc }, true, { id: msgId, ttlSec: ttl });
+      addLocationMsg({ lat, lon, acc }, true, { id: msgId, ttlSec: ttl, status: 'sent' });
       if (!ttl) {
         persistChatEntry(activeConn.peerFingerprint, {
           id: msgId, t: 'l', out: true, ts: Date.now(), lat, lon, acc,
@@ -1785,22 +1823,73 @@ document.addEventListener('keydown', (e) => {
 const pendingOutbox = new Map();
 
 async function flushPendingOutbox(peerFp) {
-  if (!peerFp || !activeConn?.channel || activeConn.gone || activeConn.channel.readyState !== 'open') return;
+  if (!peerFp || !activeConn?.channel || !activeConn?.session || activeConn.gone || activeConn.channel.readyState !== 'open') return;
   const q = pendingOutbox.get(peerFp);
   if (!q || !q.length) return;
   pendingOutbox.delete(peerFp);
-  for (const item of q) {
+  for (let i = 0; i < q.length; i++) {
+    const item = q[i];
     try {
       await sendEncryptedPayload(JSON.stringify({ k: 'm', id: item.id, text: item.text, ttl: item.ttl }));
-      const el = $('chat-log')?.querySelector(`[data-msg-id="${item.id}"] .meta`);
-      if (el) el.textContent = el.textContent.replace(' · ⏳', '');
+      const existing = $('chat-log')?.querySelector(`[data-msg-id="${item.id}"][data-msg-out="1"] .msg-status`);
+      if (existing) setMsgStatus(item.id, 'sent');
+      else addChatMsg(item.text, true, { id: item.id, ttlSec: item.ttl, ts: item.ts, status: 'sent' });
+      if (!item.ttl) {
+        persistChatEntry(peerFp, { id: item.id, t: 'm', out: true, ts: item.ts || Date.now(), text: item.text });
+      }
     } catch {
-      const rest = pendingOutbox.get(peerFp) || [];
-      rest.push(item);
+      const rest = [...q.slice(i), ...(pendingOutbox.get(peerFp) || [])];
       pendingOutbox.set(peerFp, rest);
       break;
     }
   }
+}
+
+// Suoneria Web Audio API per chiamata vocale in arrivo
+let vcallRingCtx = null;
+let vcallRingTimer = null;
+
+function stopVcallRingtone() {
+  clearInterval(vcallRingTimer);
+  vcallRingTimer = null;
+  if (vcallRingCtx) {
+    try { vcallRingCtx.close(); } catch {}
+    vcallRingCtx = null;
+  }
+  try { navigator.vibrate?.(0); } catch {}
+}
+
+function startVcallRingtone() {
+  stopVcallRingtone();
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const burst = () => {
+    try { navigator.vibrate?.([220, 120, 220]); } catch {}
+    if (!AC) return;
+    try {
+      if (!vcallRingCtx || vcallRingCtx.state === 'closed') vcallRingCtx = new AC();
+      const ctx = vcallRingCtx;
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      const now = ctx.currentTime;
+      for (const offset of [0, 0.45]) {
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, now + offset);
+        g.gain.exponentialRampToValueAtTime(0.08, now + offset + 0.02);
+        g.gain.setValueAtTime(0.08, now + offset + 0.30);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.34);
+        g.connect(ctx.destination);
+        for (const freq of [440, 480]) {
+          const osc = ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now + offset);
+          osc.connect(g);
+          osc.start(now + offset);
+          osc.stop(now + offset + 0.35);
+        }
+      }
+    } catch { /* autoplay policy o audio non disponibile */ }
+  };
+  burst();
+  vcallRingTimer = setInterval(burst, 2600);
 }
 
 // Chiamata vocale E2E (VoIP Opus su WebRTC dedicato, segnalato sul DataChannel cifrato)
@@ -1828,6 +1917,7 @@ function setVcallBar({ visible = false, text = '', incoming = false, active = fa
 }
 
 function endVoiceCall(notifyPeer = true) {
+  stopVcallRingtone();
   clearInterval(vcallTimerId);
   vcallTimerId = null;
   if (notifyPeer && vcall && activeConn?.channel && !activeConn.gone && activeConn.channel.readyState === 'open') {
@@ -1920,6 +2010,7 @@ async function startVoiceCall() {
 
 async function acceptIncomingVoiceCall() {
   if (!vcall?.incomingSdp) return;
+  stopVcallRingtone();
   const offerSdp = vcall.incomingSdp;
   const queuedIce = vcall.pendingIce || [];
   let stream;
@@ -1950,6 +2041,7 @@ async function acceptIncomingVoiceCall() {
 $('btn-voice-call').addEventListener('click', startVoiceCall);
 $('btn-vcall-accept').addEventListener('click', acceptIncomingVoiceCall);
 $('btn-vcall-reject').addEventListener('click', () => {
+  stopVcallRingtone();
   sendEncryptedPayload(JSON.stringify({ k: 'vcall-reject' })).catch(() => {});
   endVoiceCall(false);
 });
@@ -2018,9 +2110,9 @@ $('form-compose').addEventListener('submit', async (e) => {
   closeAttachMenu();
   const text = $('input-message').value.trim();
   const staged = pendingAttachment;
-  if ((!text && !staged) || !activeConn?.channel || !activeConn?.session) return;
-  const isChannelOpen = !activeConn.gone && activeConn.channel.readyState === 'open';
-  const canQueue = Boolean(!isChannelOpen && text && !staged && activeConn.peerAway && !activeConn.explicitBye);
+  if ((!text && !staged) || !activeConn) return;
+  const isChannelOpen = Boolean(activeConn.channel && activeConn.session && !activeConn.gone && activeConn.channel.readyState === 'open');
+  const canQueue = Boolean(!isChannelOpen && text && !staged && (activeConn.calling || (activeConn.peerAway && !activeConn.explicitBye)));
   if (!isChannelOpen && !canQueue) {
     toast(t('chat.peerGoneSend'));
     return;
@@ -2037,16 +2129,13 @@ $('form-compose').addEventListener('submit', async (e) => {
     const msgId = toHex(crypto.getRandomValues(new Uint8Array(8)));
     const fp = activeConn.peerFingerprint;
     const q = pendingOutbox.get(fp) || [];
-    q.push({ id: msgId, text, ttl });
+    q.push({ id: msgId, text, ttl, ts: Date.now() });
     pendingOutbox.set(fp, q);
-    addChatMsg(text, true, { id: msgId, ttlSec: ttl });
-    const metaEl = $('chat-log')?.querySelector(`[data-msg-id="${msgId}"] .meta`);
-    if (metaEl) metaEl.textContent += ' · ⏳';
-    if (!ttl) {
-      persistChatEntry(fp, { id: msgId, t: 'm', out: true, ts: Date.now(), text });
+    addChatMsg(text, true, { id: msgId, ttlSec: ttl, status: 'queued' });
+    if (!activeConn.calling) {
+      const known = loadContacts().find((c) => c.fingerprint === fp);
+      if (known) wakeContactBestEffort(known);
     }
-    const known = loadContacts().find((c) => c.fingerprint === fp);
-    if (known) wakeContactBestEffort(known);
     return;
   }
   if (staged) {
@@ -2078,7 +2167,7 @@ $('form-compose').addEventListener('submit', async (e) => {
         await sendEncryptedPayload(JSON.stringify({ k: 'file-chunk', id: fileId, i, d: toB64(chunks[i]) }));
       }
       await sendEncryptedPayload(JSON.stringify({ k: 'file-end', id: fileId, ttl }));
-      addFileMsg(prep, true, { id: fileId, ttlSec: ttl });
+      addFileMsg(prep, true, { id: fileId, ttlSec: ttl, status: 'sent' });
       if (!ttl && prep.bytes.length <= MAX_HISTORY_FILE_BYTES) {
         persistChatEntry(activeConn.peerFingerprint, {
           id: fileId, t: 'f', out: true, ts: Date.now(),
@@ -2093,7 +2182,7 @@ $('form-compose').addEventListener('submit', async (e) => {
     const msgId = toHex(crypto.getRandomValues(new Uint8Array(8)));
     try {
       await sendEncryptedPayload(JSON.stringify({ k: 'm', id: msgId, text, ttl }));
-      addChatMsg(text, true, { id: msgId, ttlSec: ttl });
+      addChatMsg(text, true, { id: msgId, ttlSec: ttl, status: 'sent' });
       if (!ttl) {
         persistChatEntry(activeConn.peerFingerprint, {
           id: msgId, t: 'm', out: true, ts: Date.now(), text,
@@ -2173,7 +2262,7 @@ async function handleDecryptedMessage(pt, channel) {
       }
       vcall = { incomingSdp: msg.sdp, pendingIce: [] };
       setVcallBar({ visible: true, text: t('vcall.incoming'), incoming: true });
-      try { navigator.vibrate?.([200, 120, 200]); } catch {}
+      startVcallRingtone();
       return;
     }
     if (msg.k === 'vcall-answer' && typeof msg.sdp === 'string') {
@@ -2247,13 +2336,21 @@ async function handleDecryptedMessage(pt, channel) {
       addSystemMsg(chatTtlSec ? t('chat.ttlSet', { sec: chatTtlSec }) : t('chat.ttlOff'));
       return;
     }
+    if (msg.k === 'ack' && typeof msg.id === 'string' && /^[a-f0-9]{16}$/i.test(msg.id)) {
+      setMsgStatus(msg.id.toLowerCase(), 'delivered');
+      return;
+    }
     if (msg.k === 'm' && typeof msg.text === 'string') {
       setPeerTyping(false);
       const ttl = Number.isFinite(msg.ttl) ? Math.max(0, msg.ttl) : chatTtlSec;
-      const msgId = typeof msg.id === 'string' && /^[a-f0-9]{16}$/i.test(msg.id)
+      const hasValidId = typeof msg.id === 'string' && /^[a-f0-9]{16}$/i.test(msg.id);
+      const msgId = hasValidId
         ? msg.id.toLowerCase()
         : toHex(crypto.getRandomValues(new Uint8Array(8)));
       addChatMsg(msg.text, false, { id: msgId, ttlSec: ttl });
+      if (hasValidId) {
+        sendEncryptedPayload(JSON.stringify({ k: 'ack', id: msgId })).catch(() => {});
+      }
       if (!ttl) {
         persistChatEntry(activeConn?.peerFingerprint, {
           id: msgId, t: 'm', out: false, ts: Date.now(), text: msg.text,
@@ -2318,11 +2415,15 @@ async function handleDecryptedMessage(pt, channel) {
         && msg.lat >= -90 && msg.lat <= 90 && msg.lon >= -180 && msg.lon <= 180) {
       setPeerTyping(false);
       const ttl = Number.isFinite(msg.ttl) ? Math.max(0, msg.ttl) : chatTtlSec;
-      const msgId = typeof msg.id === 'string' && /^[a-f0-9]{16}$/i.test(msg.id)
+      const hasValidId = typeof msg.id === 'string' && /^[a-f0-9]{16}$/i.test(msg.id);
+      const msgId = hasValidId
         ? msg.id.toLowerCase()
         : toHex(crypto.getRandomValues(new Uint8Array(8)));
       const acc = Number.isFinite(msg.acc) && msg.acc >= 0 ? Math.round(msg.acc) : null;
       addLocationMsg({ lat: msg.lat, lon: msg.lon, acc }, false, { id: msgId, ttlSec: ttl });
+      if (hasValidId) {
+        sendEncryptedPayload(JSON.stringify({ k: 'ack', id: msgId })).catch(() => {});
+      }
       if (!ttl) {
         persistChatEntry(activeConn?.peerFingerprint, {
           id: msgId, t: 'l', out: false, ts: Date.now(), lat: msg.lat, lon: msg.lon, acc,
@@ -2337,10 +2438,14 @@ async function handleDecryptedMessage(pt, channel) {
       if (!rec || rec.got !== rec.total) return;
       const bytes = reassembleChunks(rec.chunks, rec.total);
       const ttl = Number.isFinite(msg.ttl) ? Math.max(0, msg.ttl) : chatTtlSec;
-      const fileId = /^[a-f0-9]{16}$/i.test(msg.id)
+      const hasValidId = /^[a-f0-9]{16}$/i.test(msg.id);
+      const fileId = hasValidId
         ? msg.id.toLowerCase()
         : toHex(crypto.getRandomValues(new Uint8Array(8)));
       addFileMsg({ name: rec.name, mime: rec.mime, bytes }, false, { id: fileId, ttlSec: ttl });
+      if (hasValidId) {
+        sendEncryptedPayload(JSON.stringify({ k: 'ack', id: fileId })).catch(() => {});
+      }
       if (!ttl && bytes.length <= MAX_HISTORY_FILE_BYTES) {
         persistChatEntry(activeConn?.peerFingerprint, {
           id: fileId, t: 'f', out: false, ts: Date.now(),
@@ -2393,7 +2498,7 @@ function fromB64(s) {
 document.querySelectorAll('.btn-back').forEach((b) => {
   b.addEventListener('click', () => {
     const target = b.dataset.target;
-    if (target === 'screen-chat' && !activeConn?.channel) {
+    if (target === 'screen-chat' && !activeConn?.channel && !activeConn?.calling) {
       toast(t('chat.noneActive'));
       return;
     }
@@ -2406,6 +2511,18 @@ async function closeActiveChatAndLeave() {
   stopVoiceRecording(true);
   endVoiceCall(true);
   closeAttachMenu();
+  if (activeConn?.calling) {
+    const fp = activeConn.peerFingerprint;
+    const queuedCount = (fp ? pendingOutbox.get(fp)?.length : 0) || 0;
+    if (callTransport) { try { callTransport.close(); } catch {} callTransport = null; }
+    callKick = null;
+    teardownConnection();
+    restartRinging();
+    renderContacts();
+    showScreen('screen-contacts');
+    if (queuedCount > 0) toast(t('call.bgCancelledQueued', { n: queuedCount }), 5000);
+    return;
+  }
   if (activeConn?.channel && !activeConn.gone && activeConn.channel.readyState === 'open') {
     try {
       await sendEncryptedPayload(JSON.stringify({ k: 'bye' }));
@@ -2702,7 +2819,7 @@ $('btn-history-clear').addEventListener('click', async () => {
 
 $('btn-history-call').addEventListener('click', () => {
   const c = activeHistoryContact;
-  if (c?.ecdhPub) startCall(c);
+  if (c?.ecdhPub) startCall(c, { inChat: true });
   else { renderContacts(); showScreen('screen-contacts'); }
 });
 $('btn-contacts').addEventListener('click', () => { renderContacts(); showScreen('screen-contacts'); });
@@ -2752,6 +2869,10 @@ async function probeRelay(raw) {
   const el = $('relay-state');
   if (!raw) {
     const m = getTransportMode();
+    if (m !== 'nostr' && useTorMode()) {
+      el.textContent = t('settings.relayStateTor443');
+      return;
+    }
     el.textContent = m === 'nostr' ? t('settings.relayStateNostr') : t('settings.relayStateBus');
     return;
   }
@@ -2774,7 +2895,7 @@ async function probeRelay(raw) {
 
 /* ---------- chiamata di un contatto salvato ---------- */
 
-async function startCall(contact) {
+async function startCall(contact, { inChat = false } = {}) {
   if (!contact?.ecdhPub) {
     toast(t('call.needQr'), 7000);
     return;
@@ -2784,16 +2905,60 @@ async function startCall(contact) {
   if (callTransport) { try { callTransport.close(); } catch { /* già chiuso */ } callTransport = null; }
   const attempt = ++flowSeq;
 
-  $('call-peer-name').textContent = contact.alias;
-  setStatus($('call-status'), t('call.prep'));
-  showScreen('screen-call');
+  if (inChat) {
+    activeConn = {
+      calling: true,
+      peerFingerprint: contact.fingerprint,
+      peerAlias: contact.alias,
+      peerPubKey: contact.pk || null,
+      peerEcdhPubHex: contact.ecdhPub,
+      pc: null,
+      channel: null,
+      session: null,
+    };
+    $('chat-peer-name').textContent = contact.alias;
+    clearLogElements($('chat-log'));
+    $('chat-warn').hidden = true;
+    document.querySelector('.shield')?.classList.add('verified');
+    refreshChatContactButton();
+    endVoiceCall(false);
+    showScreen('screen-chat');
+    setConnStatus('warn', t('call.callingBgPrep'));
+    $('input-message').disabled = false;
+    $('btn-send').disabled = false;
+    $('btn-attach').disabled = true;
+    if ($('btn-voice-call')) $('btn-voice-call').disabled = true;
+
+    const historySlot = document.createElement('div');
+    historySlot.className = 'history-slot';
+    $('chat-log').appendChild(historySlot);
+    loadContactHistory(contact.fingerprint).then((entries) => {
+      if (activeConn?.peerFingerprint !== contact.fingerprint || !historySlot.isConnected) return;
+      if (!entries.length) { historySlot.remove(); return; }
+      for (const entry of entries) {
+        renderHistoryEntry(entry, { container: historySlot, fp: contact.fingerprint, scroll: false });
+      }
+      addSystemMsg('— ' + t('history.banner') + ' —', historySlot);
+      $('chat-log').scrollTop = $('chat-log').scrollHeight;
+    }).catch(() => { historySlot.remove(); });
+
+    addSystemMsg(t('call.callingBgSys', { alias: contact.alias }));
+    const queued = pendingOutbox.get(contact.fingerprint) || [];
+    for (const item of queued) {
+      addChatMsg(item.text, true, { id: item.id, ttlSec: item.ttl, ts: item.ts, status: 'queued' });
+    }
+  } else {
+    $('call-peer-name').textContent = contact.alias;
+    setStatus($('call-status'), t('call.prep'));
+    showScreen('screen-call');
+  }
   wakeContactBestEffort(contact);
 
-  const transport = createRendezvousTransport(getRelayUrl(), { mode: getTransportMode() });
+  const transport = createEffectiveRendezvousTransport();
   callTransport = transport;
 
   try {
-    setStatus($('call-status'), t('call.connecting'));
+    if (!inChat) setStatus($('call-status'), t('call.connecting'));
     await transport.ready();
 
     const torOn = useTorMode();
@@ -2811,9 +2976,9 @@ async function startCall(contact) {
       shouldAbort: () => callTransport !== transport,
       registerRepublish: (fn) => { if (callTransport === transport) callKick = fn; },
       onStatus: (s) => {
-        if (callTransport === transport) {
-          setStatus($('call-status'), t('call.waiting', { alias: contact.alias, s }));
-        }
+        if (callTransport !== transport) return;
+        if (inChat) setConnStatus('warn', t('call.callingBgWait', { s }));
+        else setStatus($('call-status'), t('call.waiting', { alias: contact.alias, s }));
       },
     });
 
@@ -2828,10 +2993,29 @@ async function startCall(contact) {
       const hint = /timeout|connessione|broker|raggiungono/i.test(msg) && !useStun()
         ? t('call.stunHint')
         : '';
-      setStatus($('call-status'), '✗ ' + msg + hint);
-      toast(msg + hint, 8000);
+      if (inChat) {
+        if (activeConn?.calling && activeConn.peerFingerprint === contact.fingerprint) {
+          activeConn.calling = false;
+          activeConn.gone = true;
+          activeConn.pending = null;
+          try { activeConn.pc?.close?.(); } catch {}
+          activeConn.pc = null;
+        }
+        setConnStatus('off', t('chat.disconnectedStatus'));
+        addSystemMsg('✗ ' + msg + hint);
+        $('input-message').disabled = true;
+        $('btn-send').disabled = true;
+        $('btn-attach').disabled = true;
+        if ($('btn-voice-call')) $('btn-voice-call').disabled = true;
+        toast(msg + hint, 8000);
+      } else {
+        setStatus($('call-status'), '✗ ' + msg + hint);
+        toast(msg + hint, 8000);
+        if (attempt === flowSeq) teardownConnection();
+      }
+    } else if (attempt === flowSeq) {
+      teardownConnection();
     }
-    if (attempt === flowSeq) teardownConnection();
   } finally {
     try { transport.close(); } catch { /* già chiuso */ }
     if (callTransport === transport) { callKick = null; callTransport = null; }
@@ -2923,7 +3107,14 @@ document.addEventListener('visibilitychange', () => {
     if (document.hidden) stopLocalTyping(true);
     sendEncryptedPayload(JSON.stringify({ k: 'away', on: Boolean(document.hidden) })).catch(() => {});
   }
-  if (document.hidden) return;
+  if (document.hidden) {
+    hiddenAt = Date.now();
+    return;
+  }
+  const bgElapsed = hiddenAt ? Date.now() - hiddenAt : 0;
+  hiddenAt = 0;
+  if (checkAutoLock(Math.max(Date.now() - lastActivityAt, bgElapsed))) return;
+  lastActivityAt = Date.now();
   if (callKick) { try { callKick(); } catch { /* best effort */ } }
   repairRinging();
   if (!activeConn?.session && !activeConn?.pending) {
@@ -2956,7 +3147,7 @@ async function startRinging() {
   const contacts = loadContacts();
   if (!contacts.some((c) => c.ecdhPub)) return;
   ringStarting = true;
-  const transport = createRendezvousTransport(getRelayUrl(), { mode: getTransportMode() });
+  const transport = createEffectiveRendezvousTransport();
   const listener = new RingListener({
     transport,
     identity,
@@ -3032,7 +3223,63 @@ $('toggle-ring').addEventListener('change', () => {
   }
 });
 
-/* ---------- App Lock (PIN, Duress & WebAuthn PRF) ---------- */
+/* ---------- App Lock (PIN, Duress & WebAuthn PRF) + Auto-Lock ---------- */
+
+const VALID_AUTOLOCK = new Set([0, 1, 5, 15, 30]);
+let lastActivityAt = Date.now();
+let hiddenAt = 0;
+
+function getAutoLockMinutes() {
+  try {
+    const raw = localStorage.getItem(AUTO_LOCK_KEY);
+    if (raw === null) return 5;
+    const n = Number(raw);
+    return VALID_AUTOLOCK.has(n) ? n : 5;
+  } catch { return 5; }
+}
+
+function lockAppNow() {
+  if (!isLockEnabled() || !isVaultUnlocked()) return;
+  if (vcall?.pc) return;
+  stopVcallRingtone();
+  if (callTransport) { try { callTransport.close(); } catch {} callTransport = null; }
+  callKick = null;
+  teardownConnection();
+  stopRinging();
+  hideCallBanner();
+  lockVault();
+  contactsCache = [];
+  clearLogElements($('chat-log'));
+  clearLogElements($('history-log'));
+  $('btn-unlock-bio').hidden = !isBiometricEnabled();
+  setStatus($('unlock-error'), '');
+  showScreen('screen-lock');
+}
+
+function checkAutoLock(elapsedMs = Date.now() - lastActivityAt) {
+  if (!isLockEnabled() || !isVaultUnlocked()) return false;
+  const mins = getAutoLockMinutes();
+  if (mins > 0 && elapsedMs >= mins * 60000) {
+    lockAppNow();
+    return true;
+  }
+  return false;
+}
+
+{
+  let lastTouchStamp = 0;
+  const markActivity = () => {
+    const now = Date.now();
+    if (now - lastTouchStamp < 5000) return;
+    lastTouchStamp = now;
+    lastActivityAt = now;
+  };
+  for (const ev of ['pointerdown', 'keydown', 'touchstart', 'input']) {
+    document.addEventListener(ev, markActivity, { passive: true });
+  }
+  const autoLockTimer = setInterval(() => { checkAutoLock(); }, 15000);
+  if (typeof autoLockTimer.unref === 'function') autoLockTimer.unref();
+}
 
 function refreshLockUI() {
   const on = isLockEnabled();
@@ -3045,6 +3292,17 @@ function refreshLockUI() {
   $('lock-state').textContent = on
     ? (bioOn ? t('settings.lockOnBio') : t('settings.lockOn'))
     : t('settings.lockOff');
+  if ($('autolock-row')) $('autolock-row').hidden = !on;
+  if ($('select-autolock')) $('select-autolock').value = String(getAutoLockMinutes());
+}
+
+if ($('select-autolock')) {
+  $('select-autolock').addEventListener('change', () => {
+    const v = String($('select-autolock').value);
+    try { localStorage.setItem(AUTO_LOCK_KEY, v); } catch {}
+    lastActivityAt = Date.now();
+    toast(t('settings.autoLockSaved'));
+  });
 }
 
 $('btn-lock-setup').addEventListener('click', async () => {
@@ -3057,6 +3315,7 @@ $('btn-lock-setup').addEventListener('click', async () => {
   });
   try {
     await setupLock({ pin, duressPin: duressPin || '' });
+    lastActivityAt = Date.now();
     contactsCache = await loadVaultContacts();
     refreshLockUI();
     toast(t('lock.pinOk'));
@@ -3358,6 +3617,7 @@ async function exportEncryptedBackup() {
         stun: useStun(),
         relayOnly: useRelayOnly(),
         torMode: $('toggle-tor-mode') ? Boolean($('toggle-tor-mode').checked && isWebRtcAvailable()) : false,
+        autoLockMin: getAutoLockMinutes(),
         relay: getRelayUrl(),
         transport: getTransportMode(),
         historyEnabled: isHistoryEnabled(),
@@ -3446,6 +3706,9 @@ async function handleBackupImportFile(file) {
       if (typeof data.settings.stun === 'boolean') localStorage.setItem(STUN_KEY, data.settings.stun ? '1' : '0');
       if (typeof data.settings.relayOnly === 'boolean') localStorage.setItem(RELAY_ONLY_KEY, data.settings.relayOnly ? '1' : '0');
       if (typeof data.settings.torMode === 'boolean') localStorage.setItem(TOR_MODE_KEY, data.settings.torMode ? '1' : '0');
+      if (Number.isInteger(data.settings.autoLockMin) && VALID_AUTOLOCK.has(data.settings.autoLockMin)) {
+        localStorage.setItem(AUTO_LOCK_KEY, String(data.settings.autoLockMin));
+      }
       if ($('toggle-stun')) $('toggle-stun').checked = localStorage.getItem(STUN_KEY) !== '0';
       if ($('toggle-relay-only')) $('toggle-relay-only').checked = localStorage.getItem(RELAY_ONLY_KEY) === '1';
       if ($('toggle-tor-mode') && isWebRtcAvailable()) $('toggle-tor-mode').checked = localStorage.getItem(TOR_MODE_KEY) === '1';

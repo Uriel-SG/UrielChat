@@ -466,6 +466,16 @@
           <button id="btn-lock-clear" type="button" class="btn btn-ghost" hidden data-i18n="settings.lockClear">Remove PIN</button>
         </div>
         <p id="lock-state" class="explain-small"></p>
+        <div id="autolock-row" class="autolock-row" hidden>
+          <label for="select-autolock" class="explain-small" data-i18n="settings.autoLockLabel">Auto-lock after inactivity</label>
+          <select id="select-autolock" class="settings-select" aria-label="Auto-lock timeout">
+            <option value="0" data-i18n="settings.autoLockOff">Disabled</option>
+            <option value="1" data-i18n="settings.autoLock1">1 minute</option>
+            <option value="5" data-i18n="settings.autoLock5">5 minutes</option>
+            <option value="15" data-i18n="settings.autoLock15">15 minutes</option>
+            <option value="30" data-i18n="settings.autoLock30">30 minutes</option>
+          </select>
+        </div>
       </div>
       <div class="settings-group">
         <h2 data-i18n="settings.channelH">Rendezvous channel (saved contacts)</h2>

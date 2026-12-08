@@ -1194,3 +1194,20 @@
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.75);
 }
 .icon-btn[aria-disabled="true"] { opacity: 0.4; }
+.msg-status {
+  margin-left: 4px;
+  font-size: 10.5px;
+  letter-spacing: -1px;
+  opacity: 0.85;
+}
+.msg-status.delivered {
+  color: #60a5fa;
+  opacity: 1;
+}
+.autolock-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.autolock-row[hidden] { display: none !important; }

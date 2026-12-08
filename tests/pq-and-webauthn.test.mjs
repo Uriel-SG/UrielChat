@@ -273,8 +273,14 @@ await test('Vault App Lock + WebAuthn PRF + Duress PIN', async () => {
   prfSecret = new Uint8Array(32).fill(0x99);
   assert.equal(await vault.unlockWithBiometric(), 'bad');
 
-  // PIN normale continua a sbloccare
+  // PIN normale continua a sbloccare e lockVault riblocca senza perdere la rubrica
   assert.equal(await vault.verifyPin('1234'), 'ok');
+  assert.equal(vault.isVaultUnlocked(), true);
+  vault.lockVault();
+  assert.equal(vault.isVaultUnlocked(), false);
+  assert.equal((await vault.loadVaultContacts()).length, 0);
+  assert.equal(await vault.verifyPin('1234'), 'ok');
+  assert.equal((await vault.loadVaultContacts()).length, 1);
 
   // Disabilitazione biometria
   vault.disableBiometricLock();

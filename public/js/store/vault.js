@@ -70,6 +70,10 @@ export function isVaultUnlocked() {
   return !isLockEnabled() || Boolean(unlockedKey);
 }
 
+export function lockVault() {
+  unlockedKey = null;
+}
+
 export function isBiometricSupported() {
   const hasPkc = typeof PublicKeyCredential !== 'undefined'
     || (typeof window !== 'undefined' && Boolean(window.PublicKeyCredential));
