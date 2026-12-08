@@ -55,12 +55,12 @@ test('accoppiamento lento: oltre 30 s di attesa non uccidono la sessione', async
 
   // anche chi si collega vede il proprio conto alla rovescia
   await expect(bob.locator('#host-status'))
-    .toHaveText(/Aspetto che il contatto incolli la risposta \(\d+:\d{2}\)/, { timeout: 10000 });
+    .toHaveText(/Connessione P2P in corso — resta su questa schermata \(\d+:\d{2}\)/, { timeout: 10000 });
 
   // ATTESA UMANA: 35 s, oltre il vecchio limite di 30 s
   await bob.waitForTimeout(35000);
   await expect(bob.locator('#screen-host')).toHaveClass(/active/);
-  await expect(bob.locator('#host-status')).toHaveText(/Aspetto che il contatto/);
+  await expect(bob.locator('#host-status')).toHaveText(/Connessione P2P in corso/);
   await expect(bob.locator('#toast')).toBeHidden();   // nessun errore tardivo
 
   // Alice incolla la risposta: la chat deve aprirsi su ENTRAMBI anche dopo l'attesa
