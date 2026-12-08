@@ -318,8 +318,48 @@ async function enterHome() {
   contactsCache = await loadVaultContacts();
   showScreen('screen-home');
   startRinging().catch(() => { /* niente rete: le chiamate QR funzionano comunque */ });
+  if (consumePendingDeepLinkInvite()) return;
   maybePromptFirstNotifications();
 }
+
+let pendingDeepLinkInvite = null;
+
+function buildInviteShareUrl(code) {
+  const origin = (location.origin && location.origin !== 'null')
+    ? location.origin : 'https://urielchat.urielsec.com';
+  const path = (location.pathname && location.pathname !== '/index.html')
+    ? location.pathname : '/';
+  return origin + path + '#join=' + encodeURIComponent(code);
+}
+
+function captureDeepLinkFromHash() {
+  const rawHash = String(window.location.hash || '');
+  if (!rawHash.startsWith('#join=')) return null;
+  let decoded = '';
+  try { decoded = decodeURIComponent(rawHash.slice(6)); } catch { decoded = rawHash.slice(6); }
+  const code = extractCode(decoded, INVITE_PREFIX);
+  try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch {}
+  if (code) pendingDeepLinkInvite = code;
+  return code;
+}
+
+function consumePendingDeepLinkInvite() {
+  if (!pendingDeepLinkInvite || !identity || !isVaultUnlocked()) return false;
+  const code = pendingDeepLinkInvite;
+  pendingDeepLinkInvite = null;
+  showScreen('screen-join');
+  $('tab-paste')?.click();
+  if ($('input-invite')) $('input-invite').value = code;
+  acceptInvite(code);
+  return true;
+}
+
+captureDeepLinkFromHash();
+window.addEventListener('hashchange', () => {
+  if (captureDeepLinkFromHash() && identity && isVaultUnlocked() && !activeConn?.session) {
+    consumePendingDeepLinkInvite();
+  }
+});
 
 function maybePromptFirstNotifications() {
   if (typeof navigator !== 'undefined' && navigator.webdriver) return;
@@ -373,6 +413,14 @@ $('btn-host').addEventListener('click', async () => {
     });
     watchIce(conn.pc, () => Boolean(activeConn?.session));
 
+    const inviteUrl = buildInviteShareUrl(conn.invite);
+    if ($('btn-copy-link')) {
+      $('btn-copy-link').hidden = false;
+      $('btn-copy-link').onclick = async () => {
+        if (await copyTextToClipboard(inviteUrl)) toast(t('host.linkCopied'));
+        else toast(t('host.copyFail'));
+      };
+    }
     $('btn-copy-invite').onclick = async () => {
       if (await copyTextToClipboard(conn.invite)) toast(t('host.copied'));
       else toast(t('host.copyFail'));
@@ -380,10 +428,10 @@ $('btn-host').addEventListener('click', async () => {
     $('btn-share-invite').onclick = async () => {
       if (navigator.share) {
         try {
-          await navigator.share({ title: t('host.shareTitle'), text: conn.invite });
+          await navigator.share({ title: t('host.shareTitle'), url: inviteUrl });
         } catch { /* condivisione annullata */ }
-      } else if (await copyTextToClipboard(conn.invite)) {
-        toast(t('host.shareFallback'));
+      } else if (await copyTextToClipboard(inviteUrl)) {
+        toast(t('host.linkCopied'));
       } else {
         toast(t('host.shareUnsupported'));
       }
@@ -603,7 +651,13 @@ function stopAllCameras() {
 
 /** Estrae un codice UC2 del tipo atteso dal testo grezzo (QR o incollato). */
 function extractCode(raw, prefix) {
-  const text = String(raw || '').trim().replace(/\s+/g, '');
+  let text = String(raw || '').trim();
+  const idx = text.indexOf('#join=');
+  if (idx !== -1) {
+    const frag = text.slice(idx + 6).split(/[&\s]/)[0];
+    try { text = decodeURIComponent(frag); } catch { text = frag; }
+  }
+  text = text.replace(/\s+/g, '');
   return text.startsWith(prefix) ? text : null;
 }
 
@@ -737,7 +791,8 @@ startScanLoop(
 );
 
 $('btn-accept-invite').addEventListener('click', async () => {
-  const invite = $('input-invite').value.trim();
+  const raw = $('input-invite').value.trim();
+  const invite = extractCode(raw, INVITE_PREFIX) || raw;
   if (invite) await acceptInvite(invite);
 });
 
@@ -783,6 +838,7 @@ async function acceptInvite(inviteText) {
       () => attempt === flowSeq && !activeConn?.session,
     );
 
+    if ($('btn-copy-link')) $('btn-copy-link').hidden = true;
     $('btn-copy-invite').onclick = async () => {
       if (await copyTextToClipboard(conn.answerInvite)) toast(t('host.respCopied'));
       else toast(t('host.copyFail'));
