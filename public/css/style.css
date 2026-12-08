@@ -217,7 +217,7 @@ h1, h2, h3 { margin: 0; font-weight: 600; font-family: var(--display); letter-sp
   color: var(--text-dim);
   margin-bottom: 6px;
 }
-input[type="text"], input[type="url"], input[type="password"], textarea, select {
+input[type="text"], input[type="url"], input[type="password"], input[type="search"], textarea, select {
   width: 100%;
   padding: 12px 14px;
   background: rgba(7, 12, 22, 0.85);
@@ -236,7 +236,7 @@ input:focus, textarea:focus, select:focus {
 textarea { resize: none; font-family: var(--mono); font-size: 13px; }
 @supports (-webkit-touch-callout: none) {
   body { background-attachment: scroll; }
-  input[type="text"], input[type="url"], input[type="password"], textarea, select {
+  input[type="text"], input[type="url"], input[type="password"], input[type="search"], textarea, select {
     font-size: 16px;
   }
 }

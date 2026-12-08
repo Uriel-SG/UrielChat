@@ -250,6 +250,7 @@ const RELAY_ONLY_KEY = 'urielchat-relay-only-v1';
 const TOR_MODE_KEY = 'urielchat-tor-mode-v1';
 const AUTO_LOCK_KEY = 'urielchat-autolock-v1';
 const RINGTONE_KEY = 'urielchat-ringtone-v1';
+const CONTACTS_SORT_KEY = 'urielchat-contacts-sort-v1';
 const ICE_KEY = 'urielchat-ice-v1';
 const TRANSPORT_KEY = 'urielchat-transport-v1';
 const DEFAULT_PUSH_URL = 'https://wake.urielsec.com';
@@ -1168,6 +1169,7 @@ function finishConnection(ready) {
   $('chat-peer-name').textContent = peerAlias;
   $('chat-warn').hidden = true;
   if (!resumeInChat) {
+    chatSearch.close();
     clearLogElements($('chat-log'));
     showScreen('screen-chat');
     let historySlot = null;
@@ -1232,6 +1234,7 @@ function finishConnection(ready) {
       }, { quiet: true });
       addSystemMsg(t('chat.updatedCard'));
     }
+    bumpContactUsage(peerFingerprint);
   } else {
     setConnStatus('ok', connLabel());
     warn.hidden = false;
@@ -1533,6 +1536,7 @@ function addChatMsg(text, outgoing, { id = null, ttlSec = 0, ts = null, containe
   attachMessageDelete(div, { id, outgoing, fp, historyOnly });
   container.appendChild(div);
   if (scroll) container.scrollTop = container.scrollHeight;
+  if (container === $('chat-log')) chatSearch.refresh();
   if (!historyOnly && ttlSec > 0) setTimeout(() => removeChatElement(div), ttlSec * 1000);
 }
 
@@ -1570,6 +1574,7 @@ function addFileMsg({ name, mime, bytes }, outgoing, { id = null, ttlSec = 0, ts
   attachMessageDelete(div, { id, outgoing, fp, historyOnly });
   container.appendChild(div);
   if (scroll) container.scrollTop = container.scrollHeight;
+  if (container === $('chat-log')) chatSearch.refresh();
   if (!historyOnly && ttlSec > 0) setTimeout(() => removeChatElement(div), ttlSec * 1000);
 }
 
@@ -1598,6 +1603,7 @@ function addLocationMsg({ lat, lon, acc = null }, outgoing, { id = null, ttlSec 
   attachMessageDelete(div, { id, outgoing, fp, historyOnly });
   container.appendChild(div);
   if (scroll) container.scrollTop = container.scrollHeight;
+  if (container === $('chat-log')) chatSearch.refresh();
   if (!historyOnly && ttlSec > 0) setTimeout(() => removeChatElement(div), ttlSec * 1000);
 }
 
@@ -2529,6 +2535,7 @@ document.querySelectorAll('.btn-back').forEach((b) => {
 });
 
 async function closeActiveChatAndLeave() {
+  chatSearch.close();
   stopLocalTyping(false);
   stopVoiceRecording(true);
   endVoiceCall(true);
@@ -2711,6 +2718,8 @@ function saveContact({ alias, fingerprint, pk, ecdhPub, wake, wakeCapHash }, { q
     wakeCapHash: wakeCapHash ?? prev.wakeCapHash,
     verified: prev.verified === true,
     savedAt: prev.savedAt || Date.now(),
+    useCount: prev.useCount || 1,
+    lastUsedAt: prev.lastUsedAt || prev.savedAt || Date.now(),
   });
   saveContacts(filtered);
   if (!quiet) toast(t('contacts.saved'));
@@ -2743,24 +2752,194 @@ function makeSvgIcon(specs, cls = 'uc-ico uc-ico-md') {
   return svg;
 }
 
+function getContactsSort() {
+  try {
+    const m = localStorage.getItem(CONTACTS_SORT_KEY);
+    return m === 'frequent' || m === 'alpha' ? m : 'recent';
+  } catch { return 'recent'; }
+}
+
+function sortContacts(list, mode) {
+  const arr = [...list];
+  if (mode === 'alpha') {
+    arr.sort((a, b) => a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' }));
+    return arr;
+  }
+  if (mode === 'frequent') {
+    arr.sort((a, b) => ((Number(b.useCount) || 0) - (Number(a.useCount) || 0))
+      || ((Number(b.lastUsedAt) || Number(b.savedAt) || 0) - (Number(a.lastUsedAt) || Number(a.savedAt) || 0))
+      || a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' }));
+    return arr;
+  }
+  arr.sort((a, b) => (Number(b.savedAt) || 0) - (Number(a.savedAt) || 0));
+  return arr;
+}
+
+function bumpContactUsage(fingerprint) {
+  if (!fingerprint) return;
+  const list = loadContacts();
+  const c = list.find((x) => x.fingerprint === fingerprint);
+  if (!c) return;
+  c.useCount = (Number(c.useCount) || 0) + 1;
+  c.lastUsedAt = Date.now();
+  saveContacts(list);
+}
+
+function createLogSearch({ btnId, barId, inputId, countId, prevId, nextId, closeId, logId }) {
+  const btn = $(btnId);
+  const bar = $(barId);
+  const input = $(inputId);
+  const countEl = $(countId);
+  const prevBtn = $(prevId);
+  const nextBtn = $(nextId);
+  const closeBtn = $(closeId);
+  const logEl = $(logId);
+
+  let matches = [];
+  let idx = -1;
+
+  const extractMsgText = (el) => {
+    let out = '';
+    for (const node of el.childNodes) {
+      if (node.nodeType === 1 && node.classList?.contains('meta')) continue;
+      out += node.textContent || '';
+    }
+    return out;
+  };
+
+  const clearMarks = () => {
+    for (const m of matches) m.classList.remove('msg-match', 'msg-match-active');
+    matches = [];
+    idx = -1;
+  };
+
+  const updateUi = () => {
+    const q = (input?.value || '').trim();
+    if (countEl) {
+      countEl.textContent = matches.length ? `${idx + 1}/${matches.length}` : (q ? '0/0' : '');
+    }
+    if (prevBtn) prevBtn.disabled = matches.length < 2;
+    if (nextBtn) nextBtn.disabled = matches.length < 2;
+  };
+
+  const focusMatch = (newIdx) => {
+    if (!matches.length) { updateUi(); return; }
+    if (idx >= 0 && matches[idx]) matches[idx].classList.remove('msg-match-active');
+    idx = ((newIdx % matches.length) + matches.length) % matches.length;
+    const target = matches[idx];
+    target.classList.add('msg-match-active');
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    updateUi();
+  };
+
+  const run = (jumpToLatest = true) => {
+    const prevEl = idx >= 0 ? matches[idx] : null;
+    clearMarks();
+    const q = (input?.value || '').trim().toLowerCase();
+    if (q && logEl) {
+      for (const el of logEl.querySelectorAll('.msg:not(.system)')) {
+        if (extractMsgText(el).toLowerCase().includes(q)) {
+          el.classList.add('msg-match');
+          matches.push(el);
+        }
+      }
+    }
+    if (matches.length) {
+      const kept = prevEl ? matches.indexOf(prevEl) : -1;
+      focusMatch(jumpToLatest || kept === -1 ? matches.length - 1 : kept);
+    } else {
+      updateUi();
+    }
+  };
+
+  const step = (delta) => {
+    if (!matches.length) return;
+    focusMatch(idx + delta);
+  };
+
+  const close = () => {
+    if (bar) bar.hidden = true;
+    if (input) input.value = '';
+    clearMarks();
+    updateUi();
+  };
+
+  const open = () => {
+    if (!bar) return;
+    bar.hidden = false;
+    input?.focus();
+    input?.select?.();
+    if (input?.value.trim()) run(true);
+    else updateUi();
+  };
+
+  btn?.addEventListener('click', () => { if (bar?.hidden) open(); else close(); });
+  input?.addEventListener('input', () => run(true));
+  input?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); close(); }
+    else if (e.key === 'Enter') { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
+  });
+  prevBtn?.addEventListener('click', () => step(-1));
+  nextBtn?.addEventListener('click', () => step(1));
+  closeBtn?.addEventListener('click', close);
+
+  return {
+    open,
+    close,
+    refresh() {
+      if (bar && !bar.hidden && input?.value.trim()) run(false);
+    },
+  };
+}
+
+const chatSearch = createLogSearch({
+  btnId: 'btn-chat-search', barId: 'chat-search-bar', inputId: 'input-chat-search',
+  countId: 'chat-search-count', prevId: 'btn-chat-search-prev', nextId: 'btn-chat-search-next',
+  closeId: 'btn-chat-search-close', logId: 'chat-log',
+});
+const historySearch = createLogSearch({
+  btnId: 'btn-history-search', barId: 'history-search-bar', inputId: 'input-history-search',
+  countId: 'history-search-count', prevId: 'btn-history-search-prev', nextId: 'btn-history-search-next',
+  closeId: 'btn-history-search-close', logId: 'history-log',
+});
+
 function renderContacts() {
   const seq = ++contactsRenderSeq;
   const list = loadContacts();
   const empty = $('contacts-empty');
+  const noMatch = $('contacts-no-match');
+  const toolbar = $('contacts-toolbar');
+  const searchInput = $('input-contacts-search');
+  const clearBtn = $('btn-contacts-search-clear');
+  const sortSel = $('select-contacts-sort');
   const ul = $('contacts-list');
   const hint = $('contacts-hint');
   ul.textContent = '';
   if (!list.length) {
     empty.hidden = false;
+    if (noMatch) noMatch.hidden = true;
+    if (toolbar) toolbar.hidden = true;
+    if (searchInput) searchInput.value = '';
+    if (clearBtn) clearBtn.hidden = true;
     if (hint) hint.hidden = true;
     return;
   }
   empty.hidden = true;
+  if (toolbar) toolbar.hidden = false;
+  const sortMode = getContactsSort();
+  if (sortSel) sortSel.value = sortMode;
+  const q = (searchInput?.value || '').trim().toLowerCase();
+  if (clearBtn) clearBtn.hidden = !q;
+  const filtered = q
+    ? list.filter((c) => c.alias.toLowerCase().includes(q) || c.fingerprint.toLowerCase().includes(q))
+    : list;
+  const sorted = sortContacts(filtered, sortMode);
+  if (noMatch) noMatch.hidden = sorted.length > 0;
   if (hint) {
-    hint.hidden = false;
+    hint.hidden = sorted.length === 0;
     hint.textContent = t('contacts.hint');
   }
-  for (const c of list) {
+  for (const c of sorted) {
     const li = document.createElement('li');
     li.className = 'contact-item';
     const header = document.createElement('div');
@@ -2822,11 +3001,7 @@ function renderContacts() {
         if (cfg.url) revokeCapability({ url: cfg.url, adminSecret: cfg.adminSecret, hash: c.wakeCapHash }).catch(() => {});
       }
       syncPush();
-      ul.removeChild(li);
-      if (!loadContacts().length) {
-        empty.hidden = false;
-        if (hint) hint.hidden = true;
-      }
+      renderContacts();
       restartRinging();
     };
     actions.append(open, vcallBtn, del);
@@ -2846,6 +3021,7 @@ function renderContacts() {
 
 async function openContactHistory(contact) {
   if (!contact?.fingerprint) return;
+  historySearch.close();
   activeHistoryContact = contact;
   $('history-peer-name').textContent = contact.alias;
   $('history-peer-sub').textContent = t('history.sub');
@@ -2889,6 +3065,23 @@ $('btn-history-call').addEventListener('click', () => {
   else { renderContacts(); showScreen('screen-contacts'); }
 });
 $('btn-contacts').addEventListener('click', () => { renderContacts(); showScreen('screen-contacts'); });
+if ($('input-contacts-search')) {
+  $('input-contacts-search').addEventListener('input', () => renderContacts());
+}
+if ($('btn-contacts-search-clear')) {
+  $('btn-contacts-search-clear').addEventListener('click', () => {
+    if ($('input-contacts-search')) $('input-contacts-search').value = '';
+    renderContacts();
+    $('input-contacts-search')?.focus();
+  });
+}
+if ($('select-contacts-sort')) {
+  $('select-contacts-sort').addEventListener('change', () => {
+    const val = $('select-contacts-sort').value;
+    try { localStorage.setItem(CONTACTS_SORT_KEY, val); } catch {}
+    renderContacts();
+  });
+}
 $('menu-save-contact').addEventListener('click', () => {
   if (!activeConn?.peerAlias) return toast(t('contacts.noneActive'));
   closeMenu();
@@ -3317,6 +3510,8 @@ function lockAppNow() {
   hideCallBanner();
   lockVault();
   contactsCache = [];
+  chatSearch.close();
+  historySearch.close();
   clearLogElements($('chat-log'));
   clearLogElements($('history-log'));
   $('btn-unlock-bio').hidden = !isBiometricEnabled();
@@ -3598,6 +3793,7 @@ refreshInstallButton();
 
 function teardownConnection() {
   pendingAutoVoiceCallFp = null;
+  chatSearch.close();
   closeInviteReturnTransport();
   if (activeConn?.pending?.cancel) try { activeConn.pending.cancel(); } catch {}
   if (activeConn?.session) try { destroySession(activeConn.session); } catch {}
@@ -3688,6 +3884,7 @@ async function exportEncryptedBackup() {
         torMode: $('toggle-tor-mode') ? Boolean($('toggle-tor-mode').checked && isWebRtcAvailable()) : false,
         autoLockMin: getAutoLockMinutes(),
         ringtone: ringtoneEnabled(),
+        contactsSort: getContactsSort(),
         relay: getRelayUrl(),
         transport: getTransportMode(),
         historyEnabled: isHistoryEnabled(),
@@ -3782,6 +3979,9 @@ async function handleBackupImportFile(file) {
       if (typeof data.settings.ringtone === 'boolean') {
         localStorage.setItem(RINGTONE_KEY, data.settings.ringtone ? '1' : '0');
         if ($('toggle-ringtone')) $('toggle-ringtone').checked = data.settings.ringtone;
+      }
+      if (data.settings.contactsSort === 'recent' || data.settings.contactsSort === 'frequent' || data.settings.contactsSort === 'alpha') {
+        localStorage.setItem(CONTACTS_SORT_KEY, data.settings.contactsSort);
       }
       if ($('toggle-stun')) $('toggle-stun').checked = localStorage.getItem(STUN_KEY) !== '0';
       if ($('toggle-relay-only')) $('toggle-relay-only').checked = localStorage.getItem(RELAY_ONLY_KEY) === '1';

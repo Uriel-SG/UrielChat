@@ -213,7 +213,23 @@
       <span class="app-bar-spacer"></span>
     </header>
     <div class="contacts-body">
+      <div id="contacts-toolbar" class="contacts-toolbar" hidden>
+        <div class="search-field">
+          <svg class="uc-ico search-field-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="input-contacts-search" type="search" class="search-input"
+                 placeholder="Search contacts…" data-i18n-placeholder="contacts.searchPh"
+                 spellcheck="false" autocomplete="off" />
+          <button id="btn-contacts-search-clear" type="button" class="search-clear-btn" hidden
+                  aria-label="Clear search" data-i18n-aria="search.clear">✕</button>
+        </div>
+        <select id="select-contacts-sort" class="contacts-sort-select" aria-label="Sort contacts" data-i18n-aria="contacts.sortAria">
+          <option value="recent" data-i18n="contacts.sortRecent">Pairing date</option>
+          <option value="frequent" data-i18n="contacts.sortFrequent">Most frequent</option>
+          <option value="alpha" data-i18n="contacts.sortAlpha">Alphabetical (A–Z)</option>
+        </select>
+      </div>
       <p id="contacts-empty" class="trust-faint" data-i18n="contacts.empty">No saved contacts yet. Complete a chat and save your peer.</p>
+      <p id="contacts-no-match" class="trust-faint" hidden data-i18n="contacts.noMatch">No contacts match your search.</p>
       <ul id="contacts-list" class="contacts-list"></ul>
       <p id="contacts-hint" class="explain-small" hidden data-i18n="contacts.hint"></p>
     </div>
@@ -227,9 +243,20 @@
         <div id="history-peer-name" class="chat-peer-name">—</div>
         <div id="history-peer-sub" class="chat-peer-sub" data-i18n="history.sub">Encrypted local history</div>
       </div>
+      <button id="btn-history-search" type="button" class="icon-btn" aria-label="Search in chat" title="Search in chat"
+              data-i18n-aria="chat.searchBtn" data-i18n-title="chat.searchBtn"><svg class="uc-ico uc-ico-md" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
       <button id="btn-history-clear" class="icon-btn" aria-label="Clear history" title="Clear history"
               data-i18n-aria="history.clearAria" data-i18n-title="history.clearAria">🗑</button>
     </header>
+    <div id="history-search-bar" class="chat-search-bar" hidden>
+      <input id="input-history-search" type="search" class="search-input"
+             placeholder="Search in chat…" data-i18n-placeholder="chat.searchPh"
+             spellcheck="false" autocomplete="off" />
+      <span id="history-search-count" class="chat-search-count"></span>
+      <button id="btn-history-search-prev" type="button" class="icon-btn search-nav-btn" aria-label="Previous match" data-i18n-aria="search.prev">▲</button>
+      <button id="btn-history-search-next" type="button" class="icon-btn search-nav-btn" aria-label="Next match" data-i18n-aria="search.next">▼</button>
+      <button id="btn-history-search-close" type="button" class="icon-btn search-nav-btn" aria-label="Close search" data-i18n-aria="search.close">✕</button>
+    </div>
     <div id="history-log" class="chat-log" role="log"></div>
     <footer class="history-footer">
       <button id="btn-history-call" class="btn btn-primary btn-block" data-i18n="history.openChat">Open live chat</button>
@@ -336,8 +363,18 @@
       <button id="btn-voice-call" type="button" class="icon-btn" aria-label="Voice call" title="Voice call" data-i18n-aria="vcall.btn" data-i18n-title="vcall.btn"><svg class="uc-ico uc-ico-md" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button>
       <button id="btn-chat-contact" type="button" class="icon-btn chat-contact-btn" aria-label="Save contact" title="Save contact" data-i18n-aria="menu.saveContact" data-i18n-title="menu.saveContact"><svg id="ico-contact-add" class="uc-ico uc-ico-md" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg><svg id="ico-contact-saved" class="uc-ico uc-ico-md" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><polyline points="17 11 19 13 23 9"/></svg></button>
       <button id="btn-verify" class="icon-btn shield" aria-label="Verify security" data-i18n-aria="nav.verify"><svg class="uc-ico uc-ico-md" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></button>
+      <button id="btn-chat-search" type="button" class="icon-btn" aria-label="Search in chat" title="Search in chat" data-i18n-aria="chat.searchBtn" data-i18n-title="chat.searchBtn"><svg class="uc-ico uc-ico-md" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
       <button id="btn-chat-menu" class="icon-btn" aria-label="Menu" data-i18n-aria="nav.menu">⋯</button>
     </header>
+    <div id="chat-search-bar" class="chat-search-bar" hidden>
+      <input id="input-chat-search" type="search" class="search-input"
+             placeholder="Search in chat…" data-i18n-placeholder="chat.searchPh"
+             spellcheck="false" autocomplete="off" />
+      <span id="chat-search-count" class="chat-search-count"></span>
+      <button id="btn-chat-search-prev" type="button" class="icon-btn search-nav-btn" aria-label="Previous match" data-i18n-aria="search.prev">▲</button>
+      <button id="btn-chat-search-next" type="button" class="icon-btn search-nav-btn" aria-label="Next match" data-i18n-aria="search.next">▼</button>
+      <button id="btn-chat-search-close" type="button" class="icon-btn search-nav-btn" aria-label="Close search" data-i18n-aria="search.close">✕</button>
+    </div>
     <div id="voice-call-bar" class="voice-call-bar" hidden>
       <span class="vcall-dot" aria-hidden="true"></span>
       <span id="vcall-status" class="vcall-status">Voice call</span>
