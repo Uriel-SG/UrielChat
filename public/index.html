@@ -447,6 +447,12 @@
           <span data-i18n="settings.relayOnlyLabel">TURN relay only (hide IP from contact)</span>
         </label>
         <p class="explain-small" data-i18n="settings.relayOnlyDesc">Forces chat and voice calls through the encrypted TURN relay so your contact never sees your IP address. Off by default for direct P2P; requires STUN/TURN enabled.</p>
+        <label class="toggle-row">
+          <input id="toggle-tor-mode" type="checkbox" />
+          <span data-i18n="settings.torModeLabel">Tor-compatible mode (WSS only, no WebRTC)</span>
+        </label>
+        <p class="explain-small" data-i18n="settings.torModeDesc">Routes all E2E encrypted chat traffic over WebSocket (TCP/443) without using WebRTC, preventing IP leaks and enabling full use inside Tor Browser or Tor VPN (Orbot). Off by default; disables live voice calls.</p>
+        <p id="tor-mode-auto" class="explain-small warn-box" data-i18n="settings.torModeAuto" hidden></p>
         <input id="input-ice-servers" type="text" placeholder="Optional custom STUN/TURN (e.g. stun:... or JSON)"
                data-i18n-placeholder="settings.icePh" spellcheck="false" autocomplete="off" />
         <label class="toggle-row">

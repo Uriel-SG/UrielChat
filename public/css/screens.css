@@ -1193,3 +1193,4 @@
   object-fit: contain;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.75);
 }
+.icon-btn[aria-disabled="true"] { opacity: 0.4; }

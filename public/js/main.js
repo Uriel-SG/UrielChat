@@ -14,6 +14,7 @@ import {
 } from './crypto/ml-kem-768.js';
 import { drawQr, createPeer } from './net/channel.js';
 import { hostConnection, joinConnection } from './net/connect.js';
+import { isWebRtcAvailable } from './net/wss-channel.js';
 import { INVITE_PREFIX, ANSWER_PREFIX } from './net/invite.js';
 import { canScanQr, ensureVideoPlaying, startScanLoop } from './scan.js';
 import { RendezvousClient } from './net/rendezvous.js';
@@ -246,12 +247,19 @@ const IGNORE_MS = 5 * 60000;    // dopo "Ignora" niente banner da quel contatto 
 
 const STUN_KEY = 'urielchat-stun-v1';
 const RELAY_ONLY_KEY = 'urielchat-relay-only-v1';
+const TOR_MODE_KEY = 'urielchat-tor-mode-v1';
 const ICE_KEY = 'urielchat-ice-v1';
 const TRANSPORT_KEY = 'urielchat-transport-v1';
 const DEFAULT_PUSH_URL = 'https://wake.urielsec.com';
+const DEFAULT_WSS_CHAT_URL = DEFAULT_PUSH_URL;
 const DEFAULT_PUSH_VAPID = 'BFwT0Gmymv-ZDSWlxUTb3hO35Ls_7w5qHdXCKsqBTL7L4NkRxuSYVLIintc4rrkwY6HqklaX92UxfxpYerjrvPc';
 function useStun() { return $('toggle-stun').checked; }
 function useRelayOnly() { return Boolean($('toggle-relay-only')?.checked); }
+function useTorMode() { return Boolean($('toggle-tor-mode')?.checked) || !isWebRtcAvailable(); }
+function createWssChatTransport() {
+  const custom = getRelayUrl();
+  return createRendezvousTransport(custom || DEFAULT_WSS_CHAT_URL, { mode: 'node-ws' });
+}
 try { $('toggle-stun').checked = localStorage.getItem(STUN_KEY) !== '0'; } catch { /* storage bloccato */ }
 $('toggle-stun').addEventListener('change', () => {
   try { localStorage.setItem(STUN_KEY, $('toggle-stun').checked ? '1' : '0'); } catch { /* storage bloccato */ }
@@ -265,6 +273,23 @@ if ($('toggle-relay-only')) {
       try { localStorage.setItem(STUN_KEY, '1'); } catch {}
     }
     try { localStorage.setItem(RELAY_ONLY_KEY, on ? '1' : '0'); } catch {}
+  });
+}
+if ($('toggle-tor-mode')) {
+  const noRtc = !isWebRtcAvailable();
+  if (noRtc) {
+    $('toggle-tor-mode').checked = true;
+    $('toggle-tor-mode').disabled = true;
+  } else {
+    try { $('toggle-tor-mode').checked = localStorage.getItem(TOR_MODE_KEY) === '1'; } catch {}
+  }
+  if ($('tor-mode-auto')) $('tor-mode-auto').hidden = !noRtc;
+  $('toggle-tor-mode').addEventListener('change', () => {
+    if (!isWebRtcAvailable()) {
+      $('toggle-tor-mode').checked = true;
+      return;
+    }
+    try { localStorage.setItem(TOR_MODE_KEY, $('toggle-tor-mode').checked ? '1' : '0'); } catch {}
   });
 }
 
@@ -568,8 +593,15 @@ $('btn-host').addEventListener('click', async () => {
   $('host-step-text').textContent = t('host.step1Text');
   $('host-code-text').value = '';
   try {
-    const iceServers = await resolveIceServers();
-    const conn = await hostConnection(identity, { useStun: useStun(), iceServers, relayOnly: useRelayOnly() });
+    const torOn = useTorMode();
+    const iceServers = torOn ? null : await resolveIceServers();
+    const conn = await hostConnection(identity, {
+      useStun: useStun(),
+      iceServers,
+      relayOnly: useRelayOnly(),
+      wssOnly: torOn,
+      wssTransportFactory: createWssChatTransport,
+    });
     if (!stillHere()) { conn.cancel(); return; }
     activeConn = { pc: conn.pc, channel: conn.channel, pending: conn };
 
@@ -636,11 +668,13 @@ function closeInviteReturnTransport() {
 }
 
 async function listenAutoAnswer(conn, stillWaiting, onAnswer) {
-  if (!useStun() && !getRelayUrl()) return;
+  if (!useStun() && !getRelayUrl() && !conn.wssOnly) return;
   try {
     const roomId = await deriveInviteRoomId(conn.invite);
     if (!stillWaiting()) return;
-    const transport = createRendezvousTransport(getRelayUrl(), { mode: getTransportMode() });
+    const transport = (conn.wssOnly && !getRelayUrl() && getTransportMode() !== 'nostr')
+      ? createWssChatTransport()
+      : createRendezvousTransport(getRelayUrl(), { mode: getTransportMode() });
     closeInviteReturnTransport();
     inviteReturnTransport = transport;
     const seen = new Set();
@@ -666,13 +700,15 @@ async function listenAutoAnswer(conn, stillWaiting, onAnswer) {
   } catch { /* best-effort: resta disponibile QR/incolla manuale */ }
 }
 
-async function publishAutoAnswer(inviteCode, answerInvite, peerEcdhPubHex, stillWaiting) {
+async function publishAutoAnswer(inviteCode, answerInvite, peerEcdhPubHex, stillWaiting, { preferWss = false } = {}) {
   if (!peerEcdhPubHex || !answerInvite) return;
-  if (!useStun() && !getRelayUrl()) return;
+  if (!useStun() && !getRelayUrl() && !preferWss) return;
   try {
     const roomId = await deriveInviteRoomId(inviteCode);
     if (!stillWaiting()) return;
-    const transport = createRendezvousTransport(getRelayUrl(), { mode: getTransportMode() });
+    const transport = (preferWss && !getRelayUrl() && getTransportMode() !== 'nostr')
+      ? createWssChatTransport()
+      : createRendezvousTransport(getRelayUrl(), { mode: getTransportMode() });
     closeInviteReturnTransport();
     inviteReturnTransport = transport;
     await transport.ready();
@@ -753,7 +789,7 @@ async function startHostAnswerCapture(conn, stillHere) {
   };
   onLeaveScreen('screen-host', stopHostScanner);
 
-  const offlineOnly = !useStun() && !getRelayUrl();
+  const offlineOnly = !useStun() && !getRelayUrl() && !conn.wssOnly;
   if (camDetails) {
     camDetails.open = offlineOnly;
     camDetails.ontoggle = () => {
@@ -904,6 +940,7 @@ function onLeaveScreen(screenId, fn) {
  * schermata attualmente visibile, così si capisce se sta andando o è bloccato.
  */
 function watchIce(pc, done) {
+  if (!pc) return () => {};
   const keys = {
     checking: 'ice.checking',
     connected: 'ice.open',
@@ -989,8 +1026,15 @@ async function acceptInvite(inviteText) {
   setJoinSpinner(true);
   setStatus($('join-status'), t('join.verifying'));
   try {
-    const iceServers = await resolveIceServers();
-    const conn = await joinConnection(identity, inviteText, { useStun: useStun(), iceServers, relayOnly: useRelayOnly() });
+    const torOn = useTorMode();
+    const iceServers = torOn ? null : await resolveIceServers();
+    const conn = await joinConnection(identity, inviteText, {
+      useStun: useStun(),
+      iceServers,
+      relayOnly: useRelayOnly(),
+      wssOnly: torOn,
+      wssTransportFactory: createWssChatTransport,
+    });
     if (attempt !== flowSeq || !$('screen-join').classList.contains('active')) {
       conn.cancel();
       return;
@@ -1019,6 +1063,7 @@ async function acceptInvite(inviteText) {
       conn.answerInvite,
       conn.peerEcdhPubHex,
       () => attempt === flowSeq && !activeConn?.session,
+      { preferWss: Boolean(conn.offerWssOnly) },
     );
 
     if ($('btn-copy-link')) $('btn-copy-link').hidden = true;
@@ -1079,6 +1124,7 @@ function finishConnection(ready) {
   activeConn = {
     ...(activeConn || {}),
     pending: null,
+    pc: ready.pc !== undefined ? ready.pc : (activeConn?.pc ?? null),
     channel, session, peerAlias, peerFingerprint, peerPubKey: peerPkHex, peerEcdhPubHex,
   };
 
@@ -1117,7 +1163,12 @@ function finishConnection(ready) {
   $('input-message').disabled = false;
   $('btn-send').disabled = false;
   $('btn-attach').disabled = false;
-  if ($('btn-voice-call')) $('btn-voice-call').disabled = false;
+  if ($('btn-voice-call')) {
+    const noVoice = Boolean(channel?.isWssOnly || !isWebRtcAvailable());
+    $('btn-voice-call').disabled = false;
+    $('btn-voice-call').setAttribute('aria-disabled', noVoice ? 'true' : 'false');
+    $('btn-voice-call').title = noVoice ? t('vcall.noTor') : t('vcall.btn');
+  }
   refreshChatContactButton();
   endVoiceCall(false);
   flushPendingOutbox(peerFingerprint);
@@ -1208,10 +1259,11 @@ async function shareMyWakeCapability(peerFingerprint) {
 /** Etichetta dello stato: "verificato" solo se il numero è stato confrontato davvero. */
 function connLabel() {
   const pq = activeConn?.session?.pqState === 'active' ? ' · PQ' : '';
+  const tr = activeConn?.channel?.isWssOnly ? ' · WSS' : '';
   const c = loadContacts().find((x) => x.fingerprint === activeConn?.peerFingerprint);
-  if (c?.verified) return t('chat.labelVerified') + pq;
-  if (c) return t('chat.labelKnown') + pq;
-  return t('chat.labelAnon') + pq;
+  if (c?.verified) return t('chat.labelVerified') + pq + tr;
+  if (c) return t('chat.labelKnown') + pq + tr;
+  return t('chat.labelAnon') + pq + tr;
 }
 
 function refreshVerifyState() {
@@ -1838,6 +1890,10 @@ async function setupVcallPc(stream) {
 
 async function startVoiceCall() {
   if (!activeConn?.channel || activeConn.gone || activeConn.channel.readyState !== 'open') return;
+  if (activeConn.channel.isWssOnly || !isWebRtcAvailable()) {
+    toast(t('vcall.noTor'), 5000);
+    return;
+  }
   if (vcall) { endVoiceCall(true); return; }
   if (!navigator.mediaDevices?.getUserMedia) { toast(t('chat.voiceNoMic'), 5000); return; }
   let stream;
@@ -2012,7 +2068,9 @@ $('form-compose').addEventListener('submit', async (e) => {
     try {
       const prep = staged.prep;
       const fileId = toHex(crypto.getRandomValues(new Uint8Array(8)));
-      const chunks = chunkBytes(prep.bytes);
+      const chunks = activeConn.channel.isWssOnly
+        ? chunkBytes(prep.bytes, 8 * 1024)
+        : chunkBytes(prep.bytes);
       await sendEncryptedPayload(JSON.stringify({
         k: 'file-start', id: fileId, name: prep.name, mime: prep.mime, total: prep.bytes.length, count: chunks.length,
       }));
@@ -2109,7 +2167,10 @@ async function handleDecryptedMessage(pt, channel) {
       return;
     }
     if (msg.k === 'vcall-offer' && typeof msg.sdp === 'string') {
-      if (vcall) { sendEncryptedPayload(JSON.stringify({ k: 'vcall-reject' })).catch(() => {}); return; }
+      if (vcall || activeConn?.channel?.isWssOnly || !isWebRtcAvailable()) {
+        sendEncryptedPayload(JSON.stringify({ k: 'vcall-reject' })).catch(() => {});
+        return;
+      }
       vcall = { incomingSdp: msg.sdp, pendingIce: [] };
       setVcallBar({ visible: true, text: t('vcall.incoming'), incoming: true });
       try { navigator.vibrate?.([200, 120, 200]); } catch {}
@@ -2366,6 +2427,12 @@ $('btn-settings').addEventListener('click', () => {
   $('select-transport').value = getTransportMode();
   $('input-relay-url').value = localStorage.getItem(RELAY_KEY) || '';
   $('input-ice-servers').value = localStorage.getItem(ICE_KEY) || '';
+  if ($('toggle-relay-only')) $('toggle-relay-only').checked = useRelayOnly();
+  if ($('toggle-tor-mode')) {
+    $('toggle-tor-mode').checked = useTorMode();
+    $('toggle-tor-mode').disabled = !isWebRtcAvailable();
+  }
+  if ($('tor-mode-auto')) $('tor-mode-auto').hidden = isWebRtcAvailable();
   if ($('toggle-history')) $('toggle-history').checked = isHistoryEnabled();
   $('toggle-ring').checked = ringEnabled();
   refreshNotifyState();
@@ -2729,13 +2796,16 @@ async function startCall(contact) {
     setStatus($('call-status'), t('call.connecting'));
     await transport.ready();
 
+    const torOn = useTorMode();
     const ready = await reachContact({
       transport,
       identity,
       contact,
       useStun: useStun(),
-      iceServers: await resolveIceServers(),
+      iceServers: torOn ? null : await resolveIceServers(),
       relayOnly: useRelayOnly(),
+      wssOnly: torOn,
+      wssTransportFactory: createWssChatTransport,
       timeoutMs: CALL_TIMEOUT_MS,
       onPc: (pc) => { if (callTransport === transport) activeConn = { ...(activeConn || {}), pc }; },
       shouldAbort: () => callTransport !== transport,
@@ -3203,6 +3273,7 @@ function teardownConnection() {
   closeInviteReturnTransport();
   if (activeConn?.pending?.cancel) try { activeConn.pending.cancel(); } catch {}
   if (activeConn?.session) try { destroySession(activeConn.session); } catch {}
+  if (activeConn?.channel) try { activeConn.channel.close(); } catch {}
   if (activeConn?.pc) try { activeConn.pc.close(); } catch {}
   stopWaitCountdown();
   stopAllCameras();
@@ -3285,6 +3356,8 @@ async function exportEncryptedBackup() {
       history,
       settings: {
         stun: useStun(),
+        relayOnly: useRelayOnly(),
+        torMode: $('toggle-tor-mode') ? Boolean($('toggle-tor-mode').checked && isWebRtcAvailable()) : false,
         relay: getRelayUrl(),
         transport: getTransportMode(),
         historyEnabled: isHistoryEnabled(),
@@ -3371,6 +3444,11 @@ async function handleBackupImportFile(file) {
     if (data.settings && typeof data.settings === 'object') {
       if (typeof data.settings.historyEnabled === 'boolean') setHistoryEnabled(data.settings.historyEnabled);
       if (typeof data.settings.stun === 'boolean') localStorage.setItem(STUN_KEY, data.settings.stun ? '1' : '0');
+      if (typeof data.settings.relayOnly === 'boolean') localStorage.setItem(RELAY_ONLY_KEY, data.settings.relayOnly ? '1' : '0');
+      if (typeof data.settings.torMode === 'boolean') localStorage.setItem(TOR_MODE_KEY, data.settings.torMode ? '1' : '0');
+      if ($('toggle-stun')) $('toggle-stun').checked = localStorage.getItem(STUN_KEY) !== '0';
+      if ($('toggle-relay-only')) $('toggle-relay-only').checked = localStorage.getItem(RELAY_ONLY_KEY) === '1';
+      if ($('toggle-tor-mode') && isWebRtcAvailable()) $('toggle-tor-mode').checked = localStorage.getItem(TOR_MODE_KEY) === '1';
       if (typeof data.settings.relay === 'string') localStorage.setItem(RELAY_KEY, data.settings.relay);
       if (typeof data.settings.transport === 'string') localStorage.setItem(TRANSPORT_KEY, data.settings.transport);
       if (data.settings.pushUrl || data.settings.pushVapid) {

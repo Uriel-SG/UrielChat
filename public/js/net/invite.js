@@ -280,6 +280,24 @@ export function expandSdp(text, dtlsFpHex) {
   return lines.join('\r\n') + '\r\n';
 }
 
+export const WSS_SDP_UFRAG = 'WSS0';
+export const WSS_SDP_PWD = 'UrielChatWssOnlyMode0000';
+
+/** Costruisce un SDP sintetico firmato per negoziare chat solo WSS (Tor / no-WebRTC). */
+export function makeWssOnlySdp(dtlsFpHex, role = 'offer') {
+  const fp = String(dtlsFpHex || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(fp)) throw new Error('nonce WSS non valido');
+  const setup = role === 'answer' ? 'c' : 'a';
+  return expandSdp(`u${WSS_SDP_UFRAG}\np${WSS_SDP_PWD}\ns${setup}\nm0`, fp);
+}
+
+/** Riconosce un SDP sintetico WSS-only decodificato dal payload UC3 firmato. */
+export function isWssOnlySdp(sdp) {
+  const s = String(sdp || '');
+  return s.includes(`a=ice-ufrag:${WSS_SDP_UFRAG}\r\n`)
+    && s.includes(`a=ice-pwd:${WSS_SDP_PWD}\r\n`);
+}
+
 /** ridà il corpo di a=candidate: validato di nuovo (RFC 8839 + ICE-TCP). */
 function expandCandidate(body) {
   const f = body.split(' ');
@@ -419,12 +437,13 @@ export async function decodePayload(text) {
   const compact = dec.decode(compactBytes);
   const dtlsFpHex = toHex(fpBytes);
   const sdp = expandSdp(compact, dtlsFpHex);
+  const wssOnly = isWssOnlySdp(sdp);
   const compactSdpHash = await sha256(compactBytes);
   const signedData = uc3SignedData({
     kind, ecdhPub, ephPub, pk, dtlsFpBytes: fpBytes, tsBytes, aliasBytes, compactSdpHash,
   });
 
-  return { kind, ecdhPub, ephPub, sig, pk, dtlsFpHex, ts, alias, sdp, signedData };
+  return { kind, ecdhPub, ephPub, sig, pk, dtlsFpHex, ts, alias, sdp, signedData, wssOnly };
 }
 
 /** Verifica firma ECDSA UC3 + finestra temporale di validità. Non lancia. */

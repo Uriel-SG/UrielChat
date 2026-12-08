@@ -73,6 +73,7 @@ function startRepublish(publishAll, everyMs) {
  */
 export async function reachContact({
   transport, identity, contact, useStun = false, iceServers = null, relayOnly = false,
+  wssOnly = false, wssTransportFactory = null,
   onStatus = () => {}, onPc = () => {}, shouldAbort = () => false,
   registerRepublish = () => {},
   timeoutMs = RENDEZVOUS_TIMEOUT_MS,
@@ -188,7 +189,7 @@ export async function reachContact({
     if (typeof refreshTimer.unref === 'function') refreshTimer.unref();
 
     if (iamHost) {
-      const conn = await hostConnection(identity, { useStun, iceServers, relayOnly });
+      const conn = await hostConnection(identity, { useStun, iceServers, relayOnly, wssOnly, wssTransportFactory });
       peerConn = conn;
       onPc(conn.pc);
       await addEntry(myRoom, () => sealEnvelope(contact.ecdhPub, myRoom, conn.invite, identity));
@@ -196,7 +197,7 @@ export async function reachContact({
       return await Promise.race([conn.complete(answerCode), aborted]);
     }
     const offerCode = await peerCode;
-    const conn = await joinConnection(identity, offerCode, { useStun, iceServers, relayOnly });
+    const conn = await joinConnection(identity, offerCode, { useStun, iceServers, relayOnly, wssOnly, wssTransportFactory });
     peerConn = conn;
     onPc(conn.pc);
     await addEntry(myRoom, () => sealEnvelope(contact.ecdhPub, myRoom, conn.answerInvite, identity));

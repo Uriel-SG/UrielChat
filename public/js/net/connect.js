@@ -22,7 +22,9 @@ import {
 } from './channel.js';
 import {
   encodePayload, decodePayload, fingerprintOf, dtlsFingerprintFromSdp, verifyInviteSignature,
+  makeWssOnlySdp,
 } from './invite.js';
+import { WssChannel, deriveWssChatRoomId, isWebRtcAvailable } from './wss-channel.js';
 import { makeHandshake, finishHandshake } from '../crypto/session.js';
 import { signPayload } from '../crypto/identity.js';
 import { toHex } from '../crypto/util.js';
@@ -107,10 +109,96 @@ function watchIceFailure(pc, reject, timeoutMs = SESSION_TTL, { failOnIceFailed 
 }
 
 /**
- * HOST: crea la peer connection + offerta + codice invito (UN solo QR).
- * Ritorna { pc, channel, invite, complete(answerText) }.
+ * HOST: crea la peer connection + offerta + codice invito (UN solo QR),
+ * oppure canale solo WSS (Tor / no-WebRTC).
+ * Ritorna { pc, channel, wssOnly, invite, waitTimeoutMs, cancel(), complete(answerText) }.
  */
-export async function hostConnection(identity, { useStun = false, iceServers = null, relayOnly = false, waitTimeoutMs = SESSION_TTL } = {}) {
+export async function hostConnection(identity, {
+  useStun = false, iceServers = null, relayOnly = false,
+  wssOnly = false, wssTransportFactory = null, waitTimeoutMs = SESSION_TTL,
+} = {}) {
+  const forceWss = Boolean(wssOnly || !isWebRtcAvailable());
+
+  if (forceWss) {
+    if (typeof wssTransportFactory !== 'function') {
+      throw new Error('trasporto WSS non configurato');
+    }
+    const hs = await makeHandshake(identity);
+    const offerNonceHex = toHex(crypto.getRandomValues(new Uint8Array(32)));
+    const sdp = makeWssOnlySdp(offerNonceHex, 'offer');
+    const invite = await encodePayload('I', {
+      ecdhPub: hs.ecdhPubRaw,
+      ephPub: hs.ephPubRaw,
+      signFn: (data) => signPayload(identity, data),
+      pk: identity.ecdsaPubRaw,
+      dtlsFpHex: offerNonceHex,
+      alias: identity.alias,
+      sdp,
+    });
+
+    let closed = false;
+    let used = false;
+    let activeWss = null;
+    const expiry = setTimeout(() => {
+      closed = true;
+      try { activeWss?.close(); } catch {}
+    }, waitTimeoutMs);
+    if (typeof expiry.unref === 'function') expiry.unref();
+
+    return {
+      pc: null,
+      channel: null,
+      wssOnly: true,
+      invite,
+      waitTimeoutMs,
+      cancel() {
+        closed = true;
+        clearTimeout(expiry);
+        try { activeWss?.close(); } catch {}
+      },
+      async complete(answerText) {
+        if (closed) {
+          throw new Error('questa sessione è stata chiusa: premi "Ospita" per generare un codice nuovo');
+        }
+        if (used) {
+          throw new Error('questo codice è già stato usato: premi "Ospita" per generarne uno nuovo '
+            + 'e fallo rispondere di nuovo dal contatto');
+        }
+        const ans = await decodePayload(answerText);
+        if (ans.kind !== 'A') throw new Error('attesa una risposta UC3A., ricevuto un invito');
+
+        const peerFingerprint = await fingerprintOf(ans.pk, ans.ecdhPub);
+        if (peerFingerprint === identity.fingerprint) {
+          throw new Error('risposta con la propria identità (reflection)');
+        }
+        if (!(await verifyInviteSignature(ans))) {
+          throw new Error('firma o scadenza risposta non valida');
+        }
+
+        const session = await finishHandshake(
+          identity, hs,
+          { ecdhPub: ans.ecdhPub, ephPub: ans.ephPub, sig: ans.sig, signedData: ans.signedData },
+          ans.pk, peerFingerprint, true);
+
+        used = true;
+        clearTimeout(expiry);
+        const roomId = await deriveWssChatRoomId(offerNonceHex, ans.dtlsFpHex);
+        activeWss = new WssChannel({ roomId, transport: wssTransportFactory() });
+        await activeWss.connect();
+        await waitChannelOpen(activeWss, CHANNEL_TIMEOUT);
+        return {
+          pc: null,
+          session,
+          channel: activeWss,
+          peerAlias: ans.alias,
+          peerFingerprint,
+          peerPubKey: ans.pk,
+          peerEcdhPubHex: toHex(ans.ecdhPub),
+        };
+      },
+    };
+  }
+
   const pc = createPeer({ useStun, iceServers, relayOnly });
   const channel = pc.createDataChannel('urielchat', { ordered: true });
   const hs = await makeHandshake(identity);
@@ -118,17 +206,21 @@ export async function hostConnection(identity, { useStun = false, iceServers = n
   await pc.setLocalDescription(offer);
   await waitIceGathering(pc, useStun ? ICE_GATHER_STUN_MS : undefined);
 
+  let activeWss = null;
+  let wssCancelled = false;
   const expiry = setTimeout(() => {
     try { pc.close(); } catch { /* già chiusa */ }
   }, waitTimeoutMs);
+  if (typeof expiry.unref === 'function') expiry.unref();
 
   const sdp = pc.localDescription.sdp;
+  const offerFpHex = dtlsFingerprintFromSdp(sdp);
   const invite = await encodePayload('I', {
     ecdhPub: hs.ecdhPubRaw,
     ephPub: hs.ephPubRaw,
     signFn: (data) => signPayload(identity, data),
     pk: identity.ecdsaPubRaw,
-    dtlsFpHex: dtlsFingerprintFromSdp(sdp),
+    dtlsFpHex: offerFpHex,
     alias: identity.alias,
     sdp,
   });
@@ -136,12 +228,18 @@ export async function hostConnection(identity, { useStun = false, iceServers = n
   return {
     pc,
     channel,
+    wssOnly: false,
     invite,
     waitTimeoutMs,
-    cancel() { clearTimeout(expiry); try { pc.close(); } catch { /* già chiusa */ } },
+    cancel() {
+      wssCancelled = true;
+      clearTimeout(expiry);
+      try { activeWss?.close(); } catch {}
+      try { pc.close(); } catch { /* già chiusa */ }
+    },
     /** accetta la RISPOSTA (UC3A.) e apre la chat */
     async complete(answerText) {
-      if (pc.signalingState === 'closed') {
+      if (pc.signalingState === 'closed' || wssCancelled) {
         throw new Error('questa sessione è stata chiusa: premi "Ospita" per generare un codice nuovo');
       }
       if (pc.signalingState !== 'have-local-offer') {
@@ -165,6 +263,26 @@ export async function hostConnection(identity, { useStun = false, iceServers = n
         ans.pk, peerFingerprint, true);
 
       clearTimeout(expiry);
+      if (ans.wssOnly) {
+        if (typeof wssTransportFactory !== 'function') {
+          throw new Error('trasporto WSS non configurato');
+        }
+        try { pc.close(); } catch {}
+        const roomId = await deriveWssChatRoomId(offerFpHex, ans.dtlsFpHex);
+        activeWss = new WssChannel({ roomId, transport: wssTransportFactory() });
+        await activeWss.connect();
+        await waitChannelOpen(activeWss, CHANNEL_TIMEOUT);
+        return {
+          pc: null,
+          session,
+          channel: activeWss,
+          peerAlias: ans.alias,
+          peerFingerprint,
+          peerPubKey: ans.pk,
+          peerEcdhPubHex: toHex(ans.ecdhPub),
+        };
+      }
+
       await pc.setRemoteDescription({ type: 'answer', sdp: ans.sdp });
 
       try {
@@ -174,6 +292,7 @@ export async function hostConnection(identity, { useStun = false, iceServers = n
         throw err;
       }
       return {
+        pc,
         session, channel,
         peerAlias: ans.alias,
         peerFingerprint,
@@ -187,7 +306,10 @@ export async function hostConnection(identity, { useStun = false, iceServers = n
 /**
  * JOIN: legge l'invito dell'host (UC3I.), crea la risposta.
  */
-export async function joinConnection(identity, inviteText, { useStun = false, iceServers = null, relayOnly = false } = {}) {
+export async function joinConnection(identity, inviteText, {
+  useStun = false, iceServers = null, relayOnly = false,
+  wssOnly = false, wssTransportFactory = null,
+} = {}) {
   const off = await decodePayload(inviteText);
   if (off.kind !== 'I') throw new Error('atteso un invito UC3I., ricevuto una risposta');
 
@@ -204,6 +326,55 @@ export async function joinConnection(identity, inviteText, { useStun = false, ic
     { ecdhPub: off.ecdhPub, ephPub: off.ephPub, sig: off.sig, signedData: off.signedData },
     off.pk, peerFingerprint, false);
 
+  const useWss = Boolean(wssOnly || off.wssOnly || !isWebRtcAvailable());
+  if (useWss) {
+    if (typeof wssTransportFactory !== 'function') {
+      throw new Error('trasporto WSS non configurato');
+    }
+    const answerNonceHex = toHex(crypto.getRandomValues(new Uint8Array(32)));
+    const answerSdp = makeWssOnlySdp(answerNonceHex, 'answer');
+    const answerInvite = await encodePayload('A', {
+      ecdhPub: hs.ecdhPubRaw,
+      ephPub: hs.ephPubRaw,
+      signFn: (data) => signPayload(identity, data),
+      pk: identity.ecdsaPubRaw,
+      dtlsFpHex: answerNonceHex,
+      alias: identity.alias,
+      sdp: answerSdp,
+    });
+
+    const roomId = await deriveWssChatRoomId(off.dtlsFpHex, answerNonceHex);
+    const wssCh = new WssChannel({ roomId, transport: wssTransportFactory() });
+    const connectPromise = wssCh.connect();
+    connectPromise.catch(() => {});
+
+    return {
+      pc: null,
+      wssOnly: true,
+      offerWssOnly: Boolean(off.wssOnly),
+      answerInvite,
+      peerAlias: off.alias,
+      peerFingerprint,
+      peerEcdhPubHex: toHex(off.ecdhPub),
+      cancel() {
+        try { wssCh.close(); } catch {}
+      },
+      async waitReady() {
+        await connectPromise;
+        await waitChannelOpen(wssCh, SESSION_TTL);
+        return {
+          pc: null,
+          session,
+          channel: wssCh,
+          peerAlias: off.alias,
+          peerFingerprint,
+          peerPubKey: off.pk,
+          peerEcdhPubHex: toHex(off.ecdhPub),
+        };
+      },
+    };
+  }
+
   const pc = createPeer({ useStun, iceServers, relayOnly });
 
   // --- listener immediato: nessun await prima di questa riga ---
@@ -218,6 +389,7 @@ export async function joinConnection(identity, inviteText, { useStun = false, ic
         + 'Controlla che il contatto abbia incollato la tua risposta '
         + '(oppure riprova con un codice nuovo).'));
     }, SESSION_TTL);
+    if (typeof timer.unref === 'function') timer.unref();
     unwatchIce = watchIceFailure(pc, (err) => { clearTimeout(timer); reject(err); }, SESSION_TTL, { failOnIceFailed: false });
     pc.addEventListener('datachannel', (ev) => {
       clearTimeout(timer);
@@ -246,6 +418,8 @@ export async function joinConnection(identity, inviteText, { useStun = false, ic
 
   return {
     pc,
+    wssOnly: false,
+    offerWssOnly: false,
     answerInvite,
     peerAlias: off.alias,
     peerFingerprint,
@@ -259,6 +433,7 @@ export async function joinConnection(identity, inviteText, { useStun = false, ic
       const channel = await channelPromise;
       await waitChannelOpen(channel, CHANNEL_TIMEOUT);
       return {
+        pc,
         session, channel,
         peerAlias: off.alias,
         peerFingerprint,

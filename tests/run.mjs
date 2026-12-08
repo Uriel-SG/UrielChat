@@ -24,6 +24,7 @@ const SUITES = [
   'relay.test.mjs',         // worker relay (handshake only)
   'node-and-nostr.test.mjs',// Schnorr BIP-340, Nostr, RoomDO/WakeDO, alias UTF-8
   'pq-and-webauthn.test.mjs',// ML-KEM-768, SHA3/SHAKE, sessione PQ, WebAuthn PRF vault
+  'wss-channel.test.mjs',   // Tor / no-WebRTC WSS-only E2E + RoomDO live broadcast
   'integration.test.mjs',   // import e asset risolvono
   'check-imports.mjs',      // grafo degli import (nomi esportati davvero)
   'check-ids.mjs',          // ogni $('id') esiste in index.html

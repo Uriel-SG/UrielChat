@@ -15,7 +15,7 @@ const modules = [
   'js/crypto/session.js', 'js/crypto/ml-kem-768.js', 'js/crypto/schnorr-secp256k1.js',
   'js/store/db.js', 'js/store/history.js', 'js/store/vault.js', 'js/ui/i18n.js', 'js/ui/modal.js', 'js/ui/integrity.js',
   'js/net/channel.js', 'js/net/connect.js', 'js/net/rendezvous.js', 'js/net/envelope.js',
-  'js/net/rendezvous-flow.js', 'js/net/invite.js', 'js/net/media.js',
+  'js/net/rendezvous-flow.js', 'js/net/wss-channel.js', 'js/net/invite.js', 'js/net/media.js',
   'js/scan.js', 'js/net/ring.js', 'js/net/push.js',
   'js/net/transport/index.js', 'js/net/transport/mqtt-ws.js',
   'js/net/transport/public-bus.js', 'js/net/transport/relay-transport.js',

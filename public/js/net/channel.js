@@ -98,9 +98,11 @@ export function waitIceGathering(pc, timeoutMs = 2500) {
 export function waitChannelOpen(channel, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
     if (channel.readyState === 'open') return resolve();
+    if (channel.readyState === 'closed') return reject(new Error('collegamento interrotto'));
     const timer = setTimeout(() => reject(new Error('timeout connessione: il canale diretto non si è '
       + 'aperto. Il contatto deve restare sulla schermata del codice (senza tornare indietro); '
       + 'se siete su reti diverse attivate STUN nelle Impostazioni')), timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
     channel.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
     channel.addEventListener('error', () => { clearTimeout(timer); reject(new Error('canale in errore')); }, { once: true });
     channel.addEventListener('close', () => { clearTimeout(timer); reject(new Error('collegamento interrotto')); }, { once: true });

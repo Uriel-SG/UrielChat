@@ -6,7 +6,7 @@
 const ROOM_TTL_MS = 10 * 60 * 1000;
 const BLOB_TTL_MS = 2 * 60 * 1000;
 const MAX_BLOBS = 8;
-const MAX_BLOB_SIZE = 16 * 1024;
+const MAX_BLOB_SIZE = 32 * 1024;
 const SUB_TTL_MS = 90 * 24 * 3600 * 1000;
 const TARGET_RATE_LIMIT = 15;
 const HASH_RE = /^[a-f0-9]{64}$/;
@@ -119,20 +119,31 @@ export class RoomDO {
     }
   }
 
+  _broadcastLive(blob, excludeWs = null) {
+    const sockets = this.state.getWebSockets?.() || [];
+    const frame = JSON.stringify({ blob });
+    for (const ws of sockets) {
+      if (ws === excludeWs) continue;
+      try { ws.send(frame); } catch {}
+    }
+  }
+
   _pushBlob(blob) {
     this._trim();
     this.room.createdAt = Date.now();
     this.room.blobs.push({ blob, t: Date.now() });
-    const sockets = this.state.getWebSockets?.() || [];
-    const frame = JSON.stringify({ blob });
-    for (const ws of sockets) { try { ws.send(frame); } catch {} }
+    this._broadcastLive(blob);
   }
 
   async webSocketMessage(ws, message) {
-    await this._load();
     let body;
     try { body = JSON.parse(String(message)); } catch { return; }
     if (!body || typeof body.blob !== 'string' || body.blob.length > MAX_BLOB_SIZE) return;
+    if (body.live === true) {
+      this._broadcastLive(body.blob, ws);
+      return;
+    }
+    await this._load();
     this._pushBlob(body.blob);
     await this._save();
   }
@@ -157,6 +168,10 @@ export class RoomDO {
       try { body = JSON.parse(raw); } catch { body = null; }
       if (!body || typeof body.blob !== 'string' || body.blob.length > MAX_BLOB_SIZE) {
         return json({ error: 'blob non valido' }, 400);
+      }
+      if (body.live === true) {
+        this._broadcastLive(body.blob);
+        return json({ ok: true, live: true });
       }
       this._pushBlob(body.blob);
       await this._save();

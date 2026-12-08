@@ -12,7 +12,7 @@
  * indesiderabili aggiornamenti (cache "avvelenata" durante lo sviluppo).
  */
 
-const CACHE = 'urielchat-v62'; // bump = la vecchia cache viene eliminata
+const CACHE = 'urielchat-v63'; // bump = la vecchia cache viene eliminata
 const APP_SHELL = [
   './',
   './index.html',
@@ -39,6 +39,7 @@ const APP_SHELL = [
   './js/net/rendezvous.js',
   './js/net/envelope.js',
   './js/net/rendezvous-flow.js',
+  './js/net/wss-channel.js',
   './js/net/ring.js',
   './js/net/push.js',
   './js/net/media.js',

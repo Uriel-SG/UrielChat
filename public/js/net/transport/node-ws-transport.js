@@ -65,17 +65,19 @@ export class NodeWsTransport {
     });
   }
 
-  async publish(roomId, payload) {
+  async publish(roomId, payload, opts = {}) {
     if (this.closed) throw new Error('trasporto chiuso');
+    const body = opts?.live ? { blob: String(payload), live: true } : { blob: String(payload) };
+    const wire = JSON.stringify(body);
     const rec = this.conns.get(roomId);
     if (rec?.ws?.readyState === 1) {
-      rec.ws.send(JSON.stringify({ blob: String(payload) }));
+      rec.ws.send(wire);
       return;
     }
     const res = await fetch(this.baseHttp + '/room/' + encodeURIComponent(roomId) + '/push', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ blob: String(payload) }),
+      body: wire,
     });
     if (!res.ok) throw new Error('push nodo fallito (' + res.status + ')');
   }
