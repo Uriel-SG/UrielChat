@@ -65,7 +65,13 @@ export function createPeer(useStunOrOpts = false, customIceServers = null) {
   } else if (opts.useStun) {
     iceServers = DEFAULT_STUN;
   }
-  return new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 0 });
+  const cfg = { iceServers, iceCandidatePoolSize: 0 };
+  const hasTurn = iceServers.some((s) => {
+    const urls = Array.isArray(s?.urls) ? s.urls : [s?.urls];
+    return urls.some((u) => /^turns?:/i.test(String(u || '')));
+  });
+  if (opts.relayOnly && hasTurn) cfg.iceTransportPolicy = 'relay';
+  return new RTCPeerConnection(cfg);
 }
 
 /**

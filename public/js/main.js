@@ -245,15 +245,28 @@ const IGNORE_MS = 5 * 60000;    // dopo "Ignora" niente banner da quel contatto 
 /* ---------- impostazioni persistenti ---------- */
 
 const STUN_KEY = 'urielchat-stun-v1';
+const RELAY_ONLY_KEY = 'urielchat-relay-only-v1';
 const ICE_KEY = 'urielchat-ice-v1';
 const TRANSPORT_KEY = 'urielchat-transport-v1';
 const DEFAULT_PUSH_URL = 'https://wake.urielsec.com';
 const DEFAULT_PUSH_VAPID = 'BFwT0Gmymv-ZDSWlxUTb3hO35Ls_7w5qHdXCKsqBTL7L4NkRxuSYVLIintc4rrkwY6HqklaX92UxfxpYerjrvPc';
 function useStun() { return $('toggle-stun').checked; }
+function useRelayOnly() { return Boolean($('toggle-relay-only')?.checked); }
 try { $('toggle-stun').checked = localStorage.getItem(STUN_KEY) !== '0'; } catch { /* storage bloccato */ }
 $('toggle-stun').addEventListener('change', () => {
   try { localStorage.setItem(STUN_KEY, $('toggle-stun').checked ? '1' : '0'); } catch { /* storage bloccato */ }
 });
+if ($('toggle-relay-only')) {
+  try { $('toggle-relay-only').checked = localStorage.getItem(RELAY_ONLY_KEY) === '1'; } catch {}
+  $('toggle-relay-only').addEventListener('change', () => {
+    const on = $('toggle-relay-only').checked;
+    if (on && !$('toggle-stun').checked) {
+      $('toggle-stun').checked = true;
+      try { localStorage.setItem(STUN_KEY, '1'); } catch {}
+    }
+    try { localStorage.setItem(RELAY_ONLY_KEY, on ? '1' : '0'); } catch {}
+  });
+}
 
 if ($('toggle-history')) {
   $('toggle-history').checked = isHistoryEnabled();
@@ -556,7 +569,7 @@ $('btn-host').addEventListener('click', async () => {
   $('host-code-text').value = '';
   try {
     const iceServers = await resolveIceServers();
-    const conn = await hostConnection(identity, { useStun: useStun(), iceServers });
+    const conn = await hostConnection(identity, { useStun: useStun(), iceServers, relayOnly: useRelayOnly() });
     if (!stillHere()) { conn.cancel(); return; }
     activeConn = { pc: conn.pc, channel: conn.channel, pending: conn };
 
@@ -977,7 +990,7 @@ async function acceptInvite(inviteText) {
   setStatus($('join-status'), t('join.verifying'));
   try {
     const iceServers = await resolveIceServers();
-    const conn = await joinConnection(identity, inviteText, { useStun: useStun(), iceServers });
+    const conn = await joinConnection(identity, inviteText, { useStun: useStun(), iceServers, relayOnly: useRelayOnly() });
     if (attempt !== flowSeq || !$('screen-join').classList.contains('active')) {
       conn.cancel();
       return;
@@ -1800,7 +1813,7 @@ function startVcallTimer() {
 
 async function setupVcallPc(stream) {
   const iceServers = await resolveIceServers();
-  const pc = createPeer({ useStun: useStun(), iceServers });
+  const pc = createPeer({ useStun: useStun(), iceServers, relayOnly: useRelayOnly() });
   for (const tr of stream.getTracks()) pc.addTrack(tr, stream);
   pc.onicecandidate = (ev) => {
     if (ev.candidate && activeConn?.channel && !activeConn.gone) {
@@ -2722,6 +2735,7 @@ async function startCall(contact) {
       contact,
       useStun: useStun(),
       iceServers: await resolveIceServers(),
+      relayOnly: useRelayOnly(),
       timeoutMs: CALL_TIMEOUT_MS,
       onPc: (pc) => { if (callTransport === transport) activeConn = { ...(activeConn || {}), pc }; },
       shouldAbort: () => callTransport !== transport,

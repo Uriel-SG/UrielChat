@@ -110,8 +110,8 @@ function watchIceFailure(pc, reject, timeoutMs = SESSION_TTL, { failOnIceFailed 
  * HOST: crea la peer connection + offerta + codice invito (UN solo QR).
  * Ritorna { pc, channel, invite, complete(answerText) }.
  */
-export async function hostConnection(identity, { useStun = false, iceServers = null, waitTimeoutMs = SESSION_TTL } = {}) {
-  const pc = createPeer({ useStun, iceServers });
+export async function hostConnection(identity, { useStun = false, iceServers = null, relayOnly = false, waitTimeoutMs = SESSION_TTL } = {}) {
+  const pc = createPeer({ useStun, iceServers, relayOnly });
   const channel = pc.createDataChannel('urielchat', { ordered: true });
   const hs = await makeHandshake(identity);
   const offer = await pc.createOffer();
@@ -187,7 +187,7 @@ export async function hostConnection(identity, { useStun = false, iceServers = n
 /**
  * JOIN: legge l'invito dell'host (UC3I.), crea la risposta.
  */
-export async function joinConnection(identity, inviteText, { useStun = false, iceServers = null } = {}) {
+export async function joinConnection(identity, inviteText, { useStun = false, iceServers = null, relayOnly = false } = {}) {
   const off = await decodePayload(inviteText);
   if (off.kind !== 'I') throw new Error('atteso un invito UC3I., ricevuto una risposta');
 
@@ -204,7 +204,7 @@ export async function joinConnection(identity, inviteText, { useStun = false, ic
     { ecdhPub: off.ecdhPub, ephPub: off.ephPub, sig: off.sig, signedData: off.signedData },
     off.pk, peerFingerprint, false);
 
-  const pc = createPeer({ useStun, iceServers });
+  const pc = createPeer({ useStun, iceServers, relayOnly });
 
   // --- listener immediato: nessun await prima di questa riga ---
   let unwatchIce = null;

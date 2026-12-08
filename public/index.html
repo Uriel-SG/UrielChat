@@ -442,6 +442,11 @@
           <span data-i18n="settings.stunLabel">Allow STUN</span>
         </label>
         <p class="explain-small" data-i18n="settings.stunDesc">Enables P2P connections across different networks (4G/5G, separate Wi-Fi) via public STUN. Turn off for local-LAN-only mode.</p>
+        <label class="toggle-row">
+          <input id="toggle-relay-only" type="checkbox" />
+          <span data-i18n="settings.relayOnlyLabel">TURN relay only (hide IP from contact)</span>
+        </label>
+        <p class="explain-small" data-i18n="settings.relayOnlyDesc">Forces chat and voice calls through the encrypted TURN relay so your contact never sees your IP address. Off by default for direct P2P; requires STUN/TURN enabled.</p>
         <input id="input-ice-servers" type="text" placeholder="Optional custom STUN/TURN (e.g. stun:... or JSON)"
                data-i18n-placeholder="settings.icePh" spellcheck="false" autocomplete="off" />
         <label class="toggle-row">
