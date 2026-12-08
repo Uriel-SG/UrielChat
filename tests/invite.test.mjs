@@ -95,6 +95,16 @@ await check('compactSdp: oltre 8 candidati ICE tronca ai migliori 8 (privilegian
   assert.ok(cands.some((c) => c.includes('srflx')), 'srflx va mantenuto');
 });
 
+await check('compactSdp: 8+ srflx non scartano i candidati host LAN (STUN + stessa Wi-Fi)', async () => {
+  const manySrflx = Array.from({ length: 9 }, (_, i) =>
+    `a=candidate:s${i} 1 udp ${1600000 + i} 93.45.1.${i} ${50000 + i} typ srflx`).join('\r\n');
+  const { text } = compactSdp(CHROME_SDP + manySrflx + '\r\n');
+  const cands = text.split('\n').filter((l) => l[0] === 'c');
+  assert.equal(cands.length, 8);
+  assert.ok(cands.some((c) => c.includes('host')), 'host LAN va mantenuto anche con molti srflx');
+  assert.ok(cands.some((c) => c.includes('srflx')), 'srflx Internet va mantenuto');
+});
+
 await check('expandSdp: accetta foundation alfanumeriche RFC 8839 e ICE-TCP', async () => {
   const { text, dtlsFpHex } = compactSdp(
     CHROME_SDP + 'a=candidate:abc1+/Z 1 tcp 1500000 10.0.0.5 443 typ relay tcptype passive\r\n');

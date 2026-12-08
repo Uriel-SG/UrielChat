@@ -121,8 +121,7 @@ export function compactSdp(sdp) {
     throw new Error('SDP inatteso: serve una sola sezione application');
   }
   const out = [];
-  const cands = [];
-  const seen = new Set();
+  const seen = new Map();
   let dtlsFpHex = null, haveSetup = false, haveUfrag = false, havePwd = false;
 
   for (const raw of lines) {
@@ -147,19 +146,32 @@ export function compactSdp(sdp) {
       if (line.slice(12) !== '5000') out.push('t' + line.slice(12));
     } else if (line.startsWith('a=candidate:')) {
       const c = compactCandidate(line.slice(12));
-      if (c && !seen.has(c.text)) { seen.add(c.text); cands.push(c); }
+      if (c) {
+        const prev = seen.get(c.dedupKey);
+        if (!prev || c.score > prev.score) seen.set(c.dedupKey, c);
+      }
     }
   }
 
   if (!haveUfrag || !havePwd || !dtlsFpHex || !haveSetup) {
     throw new Error('SDP incompleto per il DataChannel');
   }
-  cands.sort((a, b) => b.score - a.score);
-  for (const c of cands.slice(0, MAX_CANDIDATES)) out.push('c' + c.text);
+  const all = [...seen.values()];
+  const ext = all.filter((c) => c.type !== 'host').sort((a, b) => b.score - a.score);
+  const lan = all.filter((c) => c.type === 'host').sort((a, b) => b.score - a.score);
+  const half = Math.floor(MAX_CANDIDATES / 2);
+  const picked = [...ext.slice(0, half), ...lan.slice(0, half)];
+  const rest = [...ext.slice(half), ...lan.slice(half)].sort((a, b) => b.score - a.score);
+  for (const c of rest) {
+    if (picked.length >= MAX_CANDIDATES) break;
+    picked.push(c);
+  }
+  picked.sort((a, b) => b.score - a.score);
+  for (const c of picked) out.push('c' + c.text);
   return { text: out.join('\n'), dtlsFpHex };
 }
 
-/** candidato ICE -> { score, text } (o null) */
+/** candidato ICE -> { score, type, dedupKey, text } (o null) */
 function compactCandidate(body) {
   const f = body.split(/\s+/);
   if (f.length < 8) return null;
@@ -177,9 +189,11 @@ function compactCandidate(body) {
     if (!/^(active|passive|so)$/.test(tt || '')) return null;
     tcpSuffix = ' ' + tt;
   }
-  const boost = type === 'relay' ? 2e10 : type === 'srflx' ? 1e10 : 0;
+  const boost = (type === 'relay' ? 2e10 : type === 'srflx' ? 1e10 : 0) + (proto === 'udp' ? 1e9 : 0);
   return {
     score: Number(prio) + boost,
+    type,
+    dedupKey: `${proto} ${addr} ${port} ${type}${tcpSuffix}`,
     text: `${foundation} ${comp} ${proto} ${prio} ${addr} ${port} ${type}${tcpSuffix}`,
   };
 }
