@@ -13,7 +13,8 @@ test('salva, visualizza e rimuove un contatto in Contatti', async ({ page }) => 
   await expect(page.locator('#contacts-empty')).toBeHidden();
   await expect(page.locator('.contact-item .name')).toHaveText('Bob');
   await expect(page.locator('.contact-item .fp')).toContainText('deadbeef');
-  await page.click('.contact-item .contact-actions button:text("Rimuovi")');
+  await page.click('.contact-item .contact-del-btn');
+  await page.click('.uc-modal-card .btn-danger');
   await expect(page.locator('.contact-item')).toHaveCount(0);
   await expect(page.locator('#contacts-empty')).toBeVisible();
 });

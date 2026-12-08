@@ -709,8 +709,34 @@
   background: rgba(127, 163, 217, 0.28);
 }
 .contact-item .fp { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 11px; color: var(--text-faint); word-break: break-all; }
-.contact-item .contact-actions { display: flex; gap: 8px; margin-top: 8px; }
-.contact-item .contact-actions button { flex: 1; font-size: 12px; padding: 8px 10px; min-height: 40px; }
+.contact-item .contact-actions { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
+.contact-item .contact-actions .contact-connect { flex: 1; font-size: 12px; padding: 8px 10px; min-height: 40px; }
+.contact-item .contact-actions .contact-icon-btn {
+  flex: none;
+  width: 44px;
+  min-height: 40px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.contact-item .contact-actions .contact-voice-btn {
+  color: var(--steel-bright);
+  border-color: rgba(127, 163, 217, 0.35);
+  background: rgba(127, 163, 217, 0.08);
+}
+.contact-item .contact-actions .contact-voice-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.contact-item .contact-actions .contact-del-btn {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.38);
+  background: rgba(239, 68, 68, 0.09);
+}
+.contact-item .contact-actions .contact-del-btn:active {
+  background: rgba(239, 68, 68, 0.22);
+}
 
 .history-footer {
   padding: 10px max(14px, var(--sar)) calc(10px + var(--sab)) max(14px, var(--sal));

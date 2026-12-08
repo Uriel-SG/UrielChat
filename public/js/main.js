@@ -249,6 +249,7 @@ const STUN_KEY = 'urielchat-stun-v1';
 const RELAY_ONLY_KEY = 'urielchat-relay-only-v1';
 const TOR_MODE_KEY = 'urielchat-tor-mode-v1';
 const AUTO_LOCK_KEY = 'urielchat-autolock-v1';
+const RINGTONE_KEY = 'urielchat-ringtone-v1';
 const ICE_KEY = 'urielchat-ice-v1';
 const TRANSPORT_KEY = 'urielchat-transport-v1';
 const DEFAULT_PUSH_URL = 'https://wake.urielsec.com';
@@ -304,6 +305,17 @@ if ($('toggle-tor-mode')) {
   });
 }
 
+function ringtoneEnabled() {
+  try { return localStorage.getItem(RINGTONE_KEY) !== '0'; } catch { return true; }
+}
+if ($('toggle-ringtone')) {
+  $('toggle-ringtone').checked = ringtoneEnabled();
+  $('toggle-ringtone').addEventListener('change', () => {
+    const on = $('toggle-ringtone').checked;
+    try { localStorage.setItem(RINGTONE_KEY, on ? '1' : '0'); } catch {}
+    toast(t(on ? 'settings.ringtoneOn' : 'settings.ringtoneOff'));
+  });
+}
 if ($('toggle-history')) {
   $('toggle-history').checked = isHistoryEnabled();
   $('toggle-history').addEventListener('change', () => {
@@ -1123,6 +1135,8 @@ function finishConnection(ready) {
   const known = loadContacts().find((c) => c.fingerprint === peerFingerprint);
   const peerAlias = known ? known.alias : ready.peerAlias;
   const peerPkHex = typeof peerPubKey === 'string' ? peerPubKey : (peerPubKey instanceof Uint8Array ? toHex(peerPubKey) : null);
+  const shouldAutoVoice = Boolean(pendingAutoVoiceCallFp && pendingAutoVoiceCallFp === peerFingerprint);
+  pendingAutoVoiceCallFp = null;
   const resumeInChat = $('screen-chat').classList.contains('active')
     && Boolean(activeConn?.calling)
     && activeConn?.peerFingerprint === peerFingerprint;
@@ -1231,6 +1245,13 @@ function finishConnection(ready) {
   refreshVerifyState();
   if (session.isInitiator) startPqHandshake(session).catch(() => {});
   shareMyWakeCapability(peerFingerprint).catch(() => {});
+  if (shouldAutoVoice && !channel?.isWssOnly && isWebRtcAvailable()) {
+    setTimeout(() => {
+      if (activeConn?.channel === channel && !activeConn.gone && !vcall) {
+        startVoiceCall();
+      }
+    }, 250);
+  }
 }
 
 async function startPqHandshake(session) {
@@ -1864,7 +1885,7 @@ function startVcallRingtone() {
   const AC = window.AudioContext || window.webkitAudioContext;
   const burst = () => {
     try { navigator.vibrate?.([220, 120, 220]); } catch {}
-    if (!AC) return;
+    if (!ringtoneEnabled() || !AC) return;
     try {
       if (!vcallRingCtx || vcallRingCtx.state === 'closed') vcallRingCtx = new AC();
       const ctx = vcallRingCtx;
@@ -1895,6 +1916,7 @@ function startVcallRingtone() {
 // Chiamata vocale E2E (VoIP Opus su WebRTC dedicato, segnalato sul DataChannel cifrato)
 let vcall = null;
 let vcallTimerId = null;
+let pendingAutoVoiceCallFp = null;
 
 function setVcallBar({ visible = false, text = '', incoming = false, active = false, muted = false, speaker = false } = {}) {
   const bar = $('voice-call-bar');
@@ -2552,6 +2574,7 @@ $('btn-settings').addEventListener('click', () => {
   if ($('tor-mode-auto')) $('tor-mode-auto').hidden = isWebRtcAvailable();
   if ($('toggle-history')) $('toggle-history').checked = isHistoryEnabled();
   $('toggle-ring').checked = ringEnabled();
+  if ($('toggle-ringtone')) $('toggle-ringtone').checked = ringtoneEnabled();
   refreshNotifyState();
   refreshPushUI();
   refreshLockUI();
@@ -2696,6 +2719,30 @@ function saveContact({ alias, fingerprint, pk, ecdhPub, wake, wakeCapHash }, { q
     syncPush();
   }
 }
+const HANDSET_SVG = [
+  ['path', { d: 'M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z' }],
+];
+const TRASH_SVG = [
+  ['polyline', { points: '3 6 5 6 21 6' }],
+  ['path', { d: 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6' }],
+  ['path', { d: 'M10 11v6' }],
+  ['path', { d: 'M14 11v6' }],
+  ['path', { d: 'M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2' }],
+];
+function makeSvgIcon(specs, cls = 'uc-ico uc-ico-md') {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', cls);
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const [tag, attrs] of specs) {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.appendChild(el);
+  }
+  return svg;
+}
+
 function renderContacts() {
   const seq = ++contactsRenderSeq;
   const list = loadContacts();
@@ -2737,16 +2784,35 @@ function renderContacts() {
     actions.className = 'contact-actions';
     const canCall = Boolean(c.ecdhPub);
     const open = document.createElement('button');
+    open.type = 'button';
     open.className = 'btn btn-primary contact-connect';
     open.textContent = canCall ? t('contacts.connectQr') : t('contacts.connect');
     open.title = canCall ? t('contacts.connectTitle') : t('contacts.connectNoKeyTitle');
     open.disabled = !canCall;
     open.onclick = () => startCall(c);
+    const vcallBtn = document.createElement('button');
+    vcallBtn.type = 'button';
+    vcallBtn.className = 'btn btn-ghost contact-icon-btn contact-voice-btn';
+    vcallBtn.disabled = !canCall;
+    const voiceLbl = canCall ? t('contacts.voiceCallTitle') : t('contacts.connectNoKeyTitle');
+    vcallBtn.title = voiceLbl;
+    vcallBtn.setAttribute('aria-label', voiceLbl);
+    vcallBtn.appendChild(makeSvgIcon(HANDSET_SVG));
+    vcallBtn.onclick = () => {
+      if (useTorMode() || !isWebRtcAvailable()) {
+        toast(t('vcall.noTor'), 5000);
+        return;
+      }
+      startCall(c, { autoVoiceCall: true });
+    };
     const del = document.createElement('button');
-    del.className = 'btn btn-ghost';
-    del.textContent = t('contacts.remove');
+    del.type = 'button';
+    del.className = 'btn btn-ghost contact-icon-btn contact-del-btn';
     del.title = t('contacts.removeTitle');
-    del.onclick = () => {
+    del.setAttribute('aria-label', t('contacts.removeTitle'));
+    del.appendChild(makeSvgIcon(TRASH_SVG));
+    del.onclick = async () => {
+      if (!(await confirmModal(t('contacts.removeConfirm', { alias: c.alias }), { danger: true, okText: t('contacts.remove') }))) return;
       const l = loadContacts().filter((x) => x.fingerprint !== c.fingerprint);
       saveContacts(l);
       clearContactHistory(c.fingerprint).catch(() => {});
@@ -2763,7 +2829,7 @@ function renderContacts() {
       }
       restartRinging();
     };
-    actions.append(open, del);
+    actions.append(open, vcallBtn, del);
     li.append(header, fp, actions);
     ul.appendChild(li);
     hasContactHistory(c.fingerprint).then((has) => {
@@ -2895,12 +2961,13 @@ async function probeRelay(raw) {
 
 /* ---------- chiamata di un contatto salvato ---------- */
 
-async function startCall(contact, { inChat = false } = {}) {
+async function startCall(contact, { inChat = false, autoVoiceCall = false } = {}) {
   if (!contact?.ecdhPub) {
     toast(t('call.needQr'), 7000);
     return;
   }
   teardownConnection();
+  pendingAutoVoiceCallFp = autoVoiceCall ? contact.fingerprint : null;
   hideCallBanner();
   if (callTransport) { try { callTransport.close(); } catch { /* già chiuso */ } callTransport = null; }
   const attempt = ++flowSeq;
@@ -3023,6 +3090,7 @@ async function startCall(contact, { inChat = false } = {}) {
 }
 
 function cancelCall() {
+  pendingAutoVoiceCallFp = null;
   if (callTransport) { callTransport.close(); callTransport = null; }
   callKick = null;
   teardownConnection();
@@ -3529,6 +3597,7 @@ $('btn-install').addEventListener('click', async () => {
 refreshInstallButton();
 
 function teardownConnection() {
+  pendingAutoVoiceCallFp = null;
   closeInviteReturnTransport();
   if (activeConn?.pending?.cancel) try { activeConn.pending.cancel(); } catch {}
   if (activeConn?.session) try { destroySession(activeConn.session); } catch {}
@@ -3618,6 +3687,7 @@ async function exportEncryptedBackup() {
         relayOnly: useRelayOnly(),
         torMode: $('toggle-tor-mode') ? Boolean($('toggle-tor-mode').checked && isWebRtcAvailable()) : false,
         autoLockMin: getAutoLockMinutes(),
+        ringtone: ringtoneEnabled(),
         relay: getRelayUrl(),
         transport: getTransportMode(),
         historyEnabled: isHistoryEnabled(),
@@ -3708,6 +3778,10 @@ async function handleBackupImportFile(file) {
       if (typeof data.settings.torMode === 'boolean') localStorage.setItem(TOR_MODE_KEY, data.settings.torMode ? '1' : '0');
       if (Number.isInteger(data.settings.autoLockMin) && VALID_AUTOLOCK.has(data.settings.autoLockMin)) {
         localStorage.setItem(AUTO_LOCK_KEY, String(data.settings.autoLockMin));
+      }
+      if (typeof data.settings.ringtone === 'boolean') {
+        localStorage.setItem(RINGTONE_KEY, data.settings.ringtone ? '1' : '0');
+        if ($('toggle-ringtone')) $('toggle-ringtone').checked = data.settings.ringtone;
       }
       if ($('toggle-stun')) $('toggle-stun').checked = localStorage.getItem(STUN_KEY) !== '0';
       if ($('toggle-relay-only')) $('toggle-relay-only').checked = localStorage.getItem(RELAY_ONLY_KEY) === '1';
