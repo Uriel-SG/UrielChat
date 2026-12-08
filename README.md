@@ -1,12 +1,10 @@
 <p align="center">
-  <img src="public/icons/favicon.png" alt="UrielChat" width="128" />
+  <img src="public/icons/og-preview-v2.png" alt="UrielChat — Zero-Server Post-Quantum Encrypted P2P Chat" width="100%" />
 </p>
-
-<h1 align="center">UrielChat</h1>
 
 <p align="center">
   <strong>Serverless, post-quantum hybrid, end-to-end encrypted P2P chat PWA.</strong><br />
-  <a href="https://urielchat.urielsec.com">urielchat.urielsec.com</a> · Zero accounts · Zero tracking · Zero message servers
+  <a href="https://chat.urielsec.com">chat.urielsec.com</a> · <a href="https://urielchat.urielsec.com">urielchat.urielsec.com</a> · Zero accounts · Zero tracking · Zero message servers
 </p>
 
 ---
