@@ -387,6 +387,20 @@ function maybePromptFirstNotifications() {
 
 /* ---------- modalità QR: host ---------- */
 
+function setHostLoading(loading, text = '') {
+  if ($('qr-loading')) $('qr-loading').hidden = !loading;
+  if (text && $('qr-loading-text')) $('qr-loading-text').textContent = text;
+  if ($('btn-copy-link')) $('btn-copy-link').disabled = loading;
+  if ($('btn-share-invite')) $('btn-share-invite').disabled = loading;
+  if ($('btn-copy-invite')) $('btn-copy-invite').disabled = loading;
+}
+function setHostSpinner(on) {
+  if ($('host-spinner')) $('host-spinner').hidden = !on;
+}
+function setJoinSpinner(on) {
+  if ($('join-spinner')) $('join-spinner').hidden = !on;
+}
+
 $('btn-host').addEventListener('click', async () => {
   teardownConnection(); // chiude eventuale sessione precedente
   const attempt = ++flowSeq;
@@ -394,7 +408,13 @@ $('btn-host').addEventListener('click', async () => {
   // registrato PRIMA di ogni await: se l'utente esce mentre si prepara il
   // codice (fino a 6 s con STUN) la sessione non deve nascere orfana
   const stillHere = () => attempt === flowSeq && $('screen-host').classList.contains('active');
-  onLeaveScreen('screen-host', () => { if (attempt === flowSeq && !activeConn?.session) teardownConnection(); });
+  onLeaveScreen('screen-host', () => {
+    setHostLoading(false);
+    setHostSpinner(false);
+    if (attempt === flowSeq && !activeConn?.session) teardownConnection();
+  });
+  setHostLoading(true, t('host.prep'));
+  setHostSpinner(true);
   setStatus($('host-status'), t('host.prep'));
   $('host-answer').hidden = true;
   $('host-step-title').textContent = t('host.step1');
@@ -407,7 +427,10 @@ $('btn-host').addEventListener('click', async () => {
 
     $('host-code-text').value = conn.invite;
     drawQr($('qr-host'), conn.invite);
+    setHostLoading(false);
+    setHostSpinner(true);
     showWaitCountdown('host-status', conn.waitTimeoutMs, t('host.waitAnswer'), () => {
+      setHostSpinner(false);
       $('btn-complete-answer').disabled = true;
       reportFailure(t('host.expired'));
     });
@@ -439,7 +462,11 @@ $('btn-host').addEventListener('click', async () => {
 
     startHostAnswerCapture(conn, stillHere);
   } catch (err) {
-    if (attempt === flowSeq) setStatus($('host-status'), t('err.hostWait', { err: errMsg(err) }));
+    if (attempt === flowSeq) {
+      setHostLoading(false);
+      setHostSpinner(false);
+      setStatus($('host-status'), t('err.hostWait', { err: errMsg(err) }));
+    }
   }
 });
 
@@ -811,6 +838,7 @@ async function acceptInvite(inviteText) {
   if (accepting) return;
   accepting = true;
   const attempt = ++flowSeq;
+  setJoinSpinner(true);
   setStatus($('join-status'), t('join.verifying'));
   try {
     const conn = await joinConnection(identity, inviteText, { useStun: useStun(), iceServers: getCustomIceServers() });
@@ -818,10 +846,13 @@ async function acceptInvite(inviteText) {
       conn.cancel();
       return;
     }
+    setJoinSpinner(false);
     activeConn = { pc: conn.pc, pending: conn };
     stopCamera($('camera-preview'));
 
     showScreen('screen-host');
+    setHostLoading(false);
+    setHostSpinner(true);
     $('host-step-title').textContent = t('join.sendRespTitle');
     $('host-step-text').textContent = t('join.sendRespText');
     $('host-answer').hidden = true;
@@ -829,7 +860,10 @@ async function acceptInvite(inviteText) {
     drawQr($('qr-host'), conn.answerInvite);
     showWaitCountdown('host-status', 20 * 60 * 1000, t('join.waitPaste'));
     watchIce(conn.pc, () => Boolean(activeConn?.session));
-    onLeaveScreen('screen-host', () => { if (attempt === flowSeq && !activeConn?.session) teardownConnection(); });
+    onLeaveScreen('screen-host', () => {
+      setHostSpinner(false);
+      if (attempt === flowSeq && !activeConn?.session) teardownConnection();
+    });
     accepting = false;
     publishAutoAnswer(
       inviteText,
@@ -856,14 +890,20 @@ async function acceptInvite(inviteText) {
 
     const ready = await conn.waitReady();
     if (attempt !== flowSeq) return;
+    setHostSpinner(false);
     closeInviteReturnTransport();
     finishConnection(ready);
   } catch (err) {
     if (attempt !== flowSeq) return;
+    setJoinSpinner(false);
+    setHostSpinner(false);
     reportFailure(err?.closed && isIosDevice() ? t('join.iosBgClosed') : t('join.failed', { err: errMsg(err) }));
     teardownConnection();
   } finally {
-    if (attempt === flowSeq) accepting = false;
+    if (attempt === flowSeq) {
+      accepting = false;
+      setJoinSpinner(false);
+    }
   }
 }
 /* ---------- connessione stabilita ---------- */
@@ -896,6 +936,9 @@ function finishConnection(ready) {
   stopWaitCountdown();
   hideCallBanner();
   stopAllCameras();
+  setHostLoading(false);
+  setHostSpinner(false);
+  setJoinSpinner(false);
 
   $('chat-peer-name').textContent = peerAlias;
   clearLogElements($('chat-log'));

@@ -150,6 +150,10 @@
       </div>
       <div class="qr-frame">
         <canvas id="qr-host" width="200" height="200" aria-label="Invite QR code"></canvas>
+        <div id="qr-loading" class="qr-loading" hidden>
+          <span class="uc-spinner" aria-hidden="true"></span>
+          <span id="qr-loading-text" data-i18n="host.prep">Generating secure code…</span>
+        </div>
       </div>
       <div class="host-actions">
         <button id="btn-copy-link" class="btn btn-primary" data-i18n="host.copyLink">Copy link</button>
@@ -160,7 +164,10 @@
         <summary data-i18n="host.codeSummary">Text code (paste if QR scanner fails)</summary>
         <textarea id="host-code-text" class="paste-area" rows="3" readonly spellcheck="false" autocomplete="off"></textarea>
       </details>
-      <p id="host-status" class="status-line" data-i18n="host.waitDefault">Waiting for contact…</p>
+      <div class="status-row">
+        <span id="host-spinner" class="uc-spinner uc-spinner-sm" hidden aria-hidden="true"></span>
+        <p id="host-status" class="status-line" data-i18n="host.waitDefault">Waiting for contact…</p>
+      </div>
       <div id="host-answer" class="host-answer" hidden>
         <h2 class="step-title" data-i18n="host.step2Title">Answer &amp; offline mode</h2>
         <p class="explain" data-i18n="host.step2Text">In online mode the encrypted answer fills in automatically here. Only offline, paste it below or scan the QR.</p>
@@ -210,7 +217,10 @@
                   data-i18n-placeholder="join.invitePh" spellcheck="false" autocomplete="off"></textarea>
         <button id="btn-accept-invite" class="btn btn-primary btn-block" data-i18n="join.connectBtn">Connect</button>
       </div>
-      <p id="join-status" class="status-line"></p>
+      <div class="status-row">
+        <span id="join-spinner" class="uc-spinner uc-spinner-sm" hidden aria-hidden="true"></span>
+        <p id="join-status" class="status-line"></p>
+      </div>
     </div>
   </section>
 
