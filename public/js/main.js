@@ -1920,9 +1920,86 @@ function startVcallRingtone() {
 }
 
 // Chiamata vocale E2E (VoIP Opus su WebRTC dedicato, segnalato sul DataChannel cifrato)
+const VCALL_VOL_EAR = 0.10;
+const VCALL_VOL_SPEAKER = 1.0;
+
 let vcall = null;
 let vcallTimerId = null;
 let pendingAutoVoiceCallFp = null;
+
+function createUnlockedAudioCtx() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  try {
+    const ctx = new AC();
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    return ctx;
+  } catch { return null; }
+}
+
+function applyVcallVolume() {
+  const target = vcall?.speaker ? VCALL_VOL_SPEAKER : VCALL_VOL_EAR;
+  const audioEl = $('remote-call-audio');
+  if (vcall?.gainNode && vcall?.audioCtx && vcall.audioCtx.state !== 'closed') {
+    try {
+      if (vcall.audioCtx.state === 'suspended') vcall.audioCtx.resume().catch(() => {});
+      vcall.gainNode.gain.setTargetAtTime(target, vcall.audioCtx.currentTime, 0.015);
+      if (audioEl) audioEl.muted = true;
+      return;
+    } catch {}
+  }
+  if (audioEl) {
+    audioEl.muted = false;
+    audioEl.volume = target;
+  }
+}
+
+function attachRemoteVoiceStream(remoteStream) {
+  const audioEl = $('remote-call-audio');
+  if (!audioEl || !remoteStream) return;
+  audioEl.srcObject = remoteStream;
+  const target = vcall?.speaker ? VCALL_VOL_SPEAKER : VCALL_VOL_EAR;
+  const ctx = vcall?.audioCtx || createUnlockedAudioCtx();
+  if (ctx && vcall) {
+    try {
+      vcall.audioCtx = ctx;
+      if (vcall.sourceNode) { try { vcall.sourceNode.disconnect(); } catch {} }
+      if (vcall.gainNode) { try { vcall.gainNode.disconnect(); } catch {} }
+      const src = ctx.createMediaStreamSource(remoteStream);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(target, ctx.currentTime);
+      src.connect(gain);
+      gain.connect(ctx.destination);
+      vcall.sourceNode = src;
+      vcall.gainNode = gain;
+      // Chrome richiede <audio muted> attivo per alimentare createMediaStreamSource
+      audioEl.muted = true;
+      audioEl.play().catch(() => {});
+      if (ctx.state === 'suspended') {
+        ctx.resume().then(() => {
+          if (vcall?.audioCtx === ctx && ctx.state !== 'running') {
+            try { gain.disconnect(); } catch {}
+            vcall.gainNode = null;
+            audioEl.muted = false;
+            audioEl.volume = target;
+          }
+        }).catch(() => {
+          if (vcall?.audioCtx === ctx) {
+            vcall.gainNode = null;
+            audioEl.muted = false;
+            audioEl.volume = target;
+          }
+        });
+      }
+      return;
+    } catch {
+      vcall.gainNode = null;
+    }
+  }
+  audioEl.muted = false;
+  audioEl.volume = target;
+  audioEl.play().catch(() => {});
+}
 
 function setVcallBar({ visible = false, text = '', incoming = false, active = false, muted = false, speaker = false } = {}) {
   const bar = $('voice-call-bar');
@@ -1951,6 +2028,11 @@ function endVoiceCall(notifyPeer = true) {
   if (notifyPeer && vcall && activeConn?.channel && !activeConn.gone && activeConn.channel.readyState === 'open') {
     sendEncryptedPayload(JSON.stringify({ k: 'vcall-end' })).catch(() => {});
   }
+  if (vcall?.sourceNode) { try { vcall.sourceNode.disconnect(); } catch {} }
+  if (vcall?.gainNode) { try { vcall.gainNode.disconnect(); } catch {} }
+  if (vcall?.audioCtx && vcall.audioCtx.state !== 'closed') {
+    try { vcall.audioCtx.close(); } catch {}
+  }
   if (vcall?.stream) {
     for (const tr of vcall.stream.getTracks()) { try { tr.stop(); } catch {} }
   }
@@ -1959,6 +2041,8 @@ function endVoiceCall(notifyPeer = true) {
   const audioEl = $('remote-call-audio');
   if (audioEl) {
     try { audioEl.pause(); } catch {}
+    audioEl.muted = false;
+    audioEl.volume = VCALL_VOL_EAR;
     audioEl.srcObject = null;
   }
   setVcallBar({ visible: false });
@@ -1991,12 +2075,7 @@ async function setupVcallPc(stream) {
     }
   };
   pc.ontrack = (ev) => {
-    const audioEl = $('remote-call-audio');
-    if (audioEl && ev.streams?.[0]) {
-      audioEl.srcObject = ev.streams[0];
-      audioEl.volume = vcall?.speaker ? 1.0 : 0.35;
-      audioEl.play().catch(() => {});
-    }
+    if (ev.streams?.[0]) attachRemoteVoiceStream(ev.streams[0]);
   };
   pc.onconnectionstatechange = () => {
     if (!vcall || vcall.pc !== pc) return;
@@ -2014,19 +2093,21 @@ async function startVoiceCall() {
   }
   if (vcall) { endVoiceCall(true); return; }
   if (!navigator.mediaDevices?.getUserMedia) { toast(t('chat.voiceNoMic'), 5000); return; }
+  const audioCtx = createUnlockedAudioCtx();
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
   } catch {
+    if (audioCtx) { try { audioCtx.close(); } catch {} }
     toast(t('chat.voiceNoMic'), 5000);
     return;
   }
   try {
     setVcallBar({ visible: true, text: t('vcall.calling') });
     const pc = await setupVcallPc(stream);
-    vcall = { pc, stream, muted: false, pendingIce: [] };
+    vcall = { pc, stream, muted: false, speaker: false, audioCtx, sourceNode: null, gainNode: null, pendingIce: [] };
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     await sendEncryptedPayload(JSON.stringify({ k: 'vcall-offer', sdp: offer.sdp }));
@@ -2041,12 +2122,14 @@ async function acceptIncomingVoiceCall() {
   stopVcallRingtone();
   const offerSdp = vcall.incomingSdp;
   const queuedIce = vcall.pendingIce || [];
+  const audioCtx = createUnlockedAudioCtx();
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
   } catch {
+    if (audioCtx) { try { audioCtx.close(); } catch {} }
     toast(t('chat.voiceNoMic'), 5000);
     sendEncryptedPayload(JSON.stringify({ k: 'vcall-reject' })).catch(() => {});
     endVoiceCall(false);
@@ -2055,7 +2138,7 @@ async function acceptIncomingVoiceCall() {
   try {
     setVcallBar({ visible: true, text: t('vcall.connecting'), active: true });
     const pc = await setupVcallPc(stream);
-    vcall = { pc, stream, muted: false, pendingIce: [] };
+    vcall = { pc, stream, muted: false, speaker: false, audioCtx, sourceNode: null, gainNode: null, pendingIce: [] };
     await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
     for (const c of queuedIce) { try { await pc.addIceCandidate(c); } catch {} }
     const answer = await pc.createAnswer();
@@ -2086,8 +2169,7 @@ $('btn-vcall-mute').addEventListener('click', () => {
 $('btn-vcall-speaker').addEventListener('click', () => {
   if (!vcall) return;
   vcall.speaker = !vcall.speaker;
-  const audioEl = $('remote-call-audio');
-  if (audioEl) audioEl.volume = vcall.speaker ? 1.0 : 0.35;
+  applyVcallVolume();
   if ($('btn-vcall-speaker')) {
     $('btn-vcall-speaker').classList.toggle('vcall-accept', vcall.speaker);
     $('btn-vcall-speaker').textContent = vcall.speaker ? t('vcall.speakerOn') : t('vcall.speaker');
@@ -2965,10 +3047,10 @@ function renderContacts() {
     const open = document.createElement('button');
     open.type = 'button';
     open.className = 'btn btn-primary contact-connect';
-    open.textContent = canCall ? t('contacts.connectQr') : t('contacts.connect');
+    open.textContent = t('contacts.connect');
     open.title = canCall ? t('contacts.connectTitle') : t('contacts.connectNoKeyTitle');
     open.disabled = !canCall;
-    open.onclick = () => startCall(c);
+    open.onclick = () => startCall(c, { inChat: true });
     const vcallBtn = document.createElement('button');
     vcallBtn.type = 'button';
     vcallBtn.className = 'btn btn-ghost contact-icon-btn contact-voice-btn';

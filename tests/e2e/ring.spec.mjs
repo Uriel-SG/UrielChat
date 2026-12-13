@@ -61,8 +61,8 @@ test('chi riceve vede il banner "ti sta chiamando" e può rispondere', async ({ 
 
   // A chiama; B non tocca nulla e deve ricevere lo squillo
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati (senza QR)")');
-  await expect(alice.page.locator('#screen-call')).toHaveClass(/active/);
+  await alice.page.click('.contact-item button:text-is("Collegati")');
+  await expect(alice.page.locator('#screen-chat')).toHaveClass(/active/);
 
   await expect(bob.page.locator('#call-banner')).toBeVisible({ timeout: 60000 });
   await expect(bob.page.locator('#call-banner-text')).toContainText('Alice');
@@ -73,6 +73,7 @@ test('chi riceve vede il banner "ti sta chiamando" e può rispondere', async ({ 
   for (const [dev, peer] of [[alice, 'Bob'], [bob, 'Alice']]) {
     await expect(dev.page.locator('#screen-chat')).toHaveClass(/active/, { timeout: 60000 });
     await expect(dev.page.locator('#chat-peer-name')).toHaveText(peer);
+    await expect(dev.page.locator('#chat-log')).toContainText('Chat cifrata end-to-end', { timeout: 60000 });
   }
 
   await alice.context.close();
@@ -90,7 +91,7 @@ test('"Ignora" chiude il banner senza aprire nulla', async ({ browser }) => {
   await saveContactAndReload(bob.page, 'Alice2', idAlice.fingerprint, idAlice.ecdhPub);
 
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati (senza QR)")');
+  await alice.page.click('.contact-item button:text-is("Collegati")');
 
   await expect(bob.page.locator('#call-banner')).toBeVisible({ timeout: 60000 });
   await bob.page.click('#btn-ring-ignore');
@@ -116,11 +117,12 @@ test('seconda chiamata dopo aver chiuso la chat: lo squillo torna', async ({ bro
 
   // --- primo giro: chiamata, risposta, chat ---
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati (senza QR)")');
+  await alice.page.click('.contact-item button:text-is("Collegati")');
   await expect(bob.page.locator('#call-banner')).toBeVisible({ timeout: 60000 });
   await bob.page.click('#btn-ring-answer');
   for (const dev of [alice.page, bob.page]) {
     await expect(dev.locator('#screen-chat')).toHaveClass(/active/, { timeout: 60000 });
+    await expect(dev.locator('#chat-log')).toContainText('Chat cifrata end-to-end', { timeout: 60000 });
   }
 
   // --- si chiude la chat su entrambi (l'app resta aperta) ---
@@ -130,7 +132,7 @@ test('seconda chiamata dopo aver chiuso la chat: lo squillo torna', async ({ bro
 
   // --- secondo giro: la chiamata DEVE arrivare di nuovo ---
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati (senza QR)")');
+  await alice.page.click('.contact-item button:text-is("Collegati")');
   await expect(bob.page.locator('#call-banner')).toBeVisible({ timeout: 60000 });
   await expect(bob.page.locator('#call-banner-text')).toContainText('Alice4');
 
@@ -156,7 +158,7 @@ test('senza ascolto attivo non arriva alcuno squillo', async ({ browser }) => {
   await expect(bob.page.locator('#screen-home')).toHaveClass(/active/);
 
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati (senza QR)")');
+  await alice.page.click('.contact-item button:text-is("Collegati")');
 
   // nessuno squillo: si dà tempo perché un eventuale falso positivo compaia
   await bob.page.waitForTimeout(8000);
@@ -192,7 +194,7 @@ test('ritorno in primo piano: l\'ascolto viene verificato e lo squillo arriva an
   });
 
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati (senza QR)")');
+  await alice.page.click('.contact-item button:text-is("Collegati")');
   await expect(bob.page.locator('#call-banner')).toBeVisible({ timeout: 60000 });
   await expect(bob.page.locator('#call-banner-text')).toContainText('Alice5');
 
@@ -200,6 +202,7 @@ test('ritorno in primo piano: l\'ascolto viene verificato e lo squillo arriva an
   await bob.page.click('#btn-ring-answer');
   for (const dev of [alice.page, bob.page]) {
     await expect(dev.locator('#screen-chat')).toHaveClass(/active/, { timeout: 60000 });
+    await expect(dev.locator('#chat-log')).toContainText('Chat cifrata end-to-end', { timeout: 60000 });
   }
 
   await alice.context.close();

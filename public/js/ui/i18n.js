@@ -126,8 +126,8 @@ const DICT = {
 
     'contacts.title': 'Contacts',
     'contacts.empty': 'No saved contacts yet. Complete a chat and save your peer.',
-    'contacts.hint': 'Connect (no QR) resumes the chat using your fingerprints as address. Your contact gets a ring and just taps Answer (while app is open, or closed if push wake is enabled).',
-    'contacts.connectQr': 'Connect (no QR)',
+    'contacts.hint': 'Connect opens the chat right away and rings your contact in background so you can write immediately (while app is open, or closed if push wake is enabled).',
+    'contacts.connectQr': 'Connect',
     'contacts.connect': 'Connect',
     'contacts.connectTitle': 'Resume chat with this saved contact without scanning QR again',
     'contacts.connectNoKeyTitle': 'Missing exchange key: one QR session is needed once, then reconnect works automatically',
@@ -548,8 +548,8 @@ const DICT = {
 
     'contacts.title': 'Contatti',
     'contacts.empty': 'Nessun contatto salvato. Completa una chat e salva l\'altro contatto.',
-    'contacts.hint': 'Collegati (senza QR) riprende la chat usando le vostre impronte come indirizzo. All\'altro arriva lo squillo e basta che tocchi Rispondi (con l\'app aperta, o chiusa se avete attivato le notifiche ad app chiusa).',
-    'contacts.connectQr': 'Collegati (senza QR)',
+    'contacts.hint': 'Collegati apre subito la chat e avvisa il contatto in background così puoi già scrivere (con app aperta, o chiusa se avete attivato le notifiche push).',
+    'contacts.connectQr': 'Collegati',
     'contacts.connect': 'Collegati',
     'contacts.connectTitle': 'Riprendi la chat con questo contatto salvato senza scambiare di nuovo il QR',
     'contacts.connectNoKeyTitle': 'Manca la chiave di scambio: serve una connessione con QR una volta sola, poi il richiamo funzionerà da sé',

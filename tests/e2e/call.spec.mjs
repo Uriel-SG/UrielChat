@@ -50,8 +50,8 @@ async function saveContactAndCall(page, alias, fingerprint, ecdhPub) {
   }, [alias, fingerprint, ecdhPub]);
   await page.click('#btn-contacts');
   await expect(page.locator('.contact-item .name')).toHaveText(alias);
-  await page.click('.contact-item button:text-is("Collegati (senza QR)")');
-  await expect(page.locator('#screen-call')).toHaveClass(/active/);
+  await page.click('.contact-item button:text-is("Collegati")');
+  await expect(page.locator('#screen-chat')).toHaveClass(/active/);
 }
 
 test('due contatti salvati si collegano senza QR e si scambiano un messaggio', async ({ browser }) => {
@@ -71,7 +71,7 @@ test('due contatti salvati si collegano senza QR e si scambiano un messaggio', a
     await expect(dev.page.locator('#screen-chat')).toHaveClass(/active/, { timeout: 60000 });
     await expect(dev.page.locator('#chat-peer-name')).toHaveText(peer);
     await expect(dev.page.locator('#chat-warn')).toBeHidden();
-    await expect(dev.page.locator('#chat-log')).toContainText('impronta identica a quella salvata');
+    await expect(dev.page.locator('#chat-log')).toContainText('impronta identica a quella salvata', { timeout: 60000 });
   }
   await expect(alice.page.locator('.shield')).toHaveClass(/verified/);
   await expect(bob.page.locator('.shield')).toHaveClass(/verified/);
@@ -135,10 +135,10 @@ test('identità non corrispondente: la chat non si apre', async ({ page }) => {
       [{ alias: 'Impostore', fingerprint: fp, pk: null, ecdhPub: ek, savedAt: Date.now() }]));
   }, ['cd'.repeat(32), id.ecdhPub]);
   await page.click('#btn-contacts');
-  await page.click('.contact-item button:text-is("Collegati (senza QR)")');
-  await expect(page.locator('#screen-call')).toHaveClass(/active/);
-  // nessuno risponde: mai una chat aperta
-  await expect(page.locator('#screen-chat')).not.toHaveClass(/active/, { timeout: 5000 });
-  await page.click('#btn-call-cancel');
+  await page.click('.contact-item button:text-is("Collegati")');
+  await expect(page.locator('#screen-chat')).toHaveClass(/active/);
+  // nessuno risponde: mai una connessione cifrata aperta
+  await expect(page.locator('#chat-log')).not.toContainText('Chat cifrata end-to-end', { timeout: 5000 });
+  await page.click('#btn-chat-back');
   await expect(page.locator('#screen-contacts')).toHaveClass(/active/);
 });

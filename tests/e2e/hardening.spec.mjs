@@ -131,11 +131,12 @@ test('il contatto chiude la chat: niente chat "morta", e lo squillo successivo a
   await saveContactAndReload(bob.page, 'Alice9', idAlice.fingerprint, idAlice.ecdhPub);
 
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati (senza QR)")');
+  await alice.page.click('.contact-item button:text-is("Collegati")');
   await expect(bob.page.locator('#call-banner')).toBeVisible({ timeout: 60000 });
   await bob.page.click('#btn-ring-answer');
   for (const dev of [alice.page, bob.page]) {
     await expect(dev.locator('#screen-chat')).toHaveClass(/active/, { timeout: 60000 });
+    await expect(dev.locator('#chat-log')).toContainText('Chat cifrata end-to-end', { timeout: 60000 });
   }
 
   // SOLO Alice esce: Bob resta nella chat
@@ -145,7 +146,7 @@ test('il contatto chiude la chat: niente chat "morta", e lo squillo successivo a
 
   // Alice richiama: Bob, ancora sulla chat chiusa, deve vedere lo squillo
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati (senza QR)")');
+  await alice.page.click('.contact-item button:text-is("Collegati")');
   await expect(bob.page.locator('#call-banner')).toBeVisible({ timeout: 60000 });
   await expect(bob.page.locator('#call-banner-text')).toContainText('Alice9');
 

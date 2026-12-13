@@ -98,7 +98,7 @@ test('nessun messaggio in chiaro finisce sulla rete: il canale porta solo buste'
     ]));
   }, ecdhPub);
   await page.click('#btn-contacts');
-  await page.click('.contact-item button:text-is("Collegati (senza QR)")');
+  await page.click('.contact-item button:text-is("Collegati")');
   await page.waitForTimeout(5000);
 
   expect(intercettati.length).toBeGreaterThan(0);           // ha davvero inviato qualcosa
