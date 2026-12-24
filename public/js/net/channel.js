@@ -54,7 +54,19 @@ const DEFAULT_STUN = [
   { urls: 'stun:stun.l.google.com:19302' },
 ];
 
-/** Crea una peer connection (STUN/TURN solo se l'utente lo consente). */
+/** true se fra i server ICE c'è almeno un relay TURN. */
+export function hasTurnServer(iceServers) {
+  return (iceServers || []).some((s) => {
+    const urls = Array.isArray(s?.urls) ? s.urls : [s?.urls];
+    return urls.some((u) => /^turns?:/i.test(String(u || '')));
+  });
+}
+
+/**
+ * Crea una peer connection (STUN/TURN solo se l'utente lo consente).
+ * Con `relayOnly` senza alcun TURN si rifiuta: un ripiego diretto esporrebbe
+ * proprio l'indirizzo IP che l'utente ha chiesto di nascondere.
+ */
 export function createPeer(useStunOrOpts = false, customIceServers = null) {
   const opts = typeof useStunOrOpts === 'object' && useStunOrOpts !== null
     ? useStunOrOpts
@@ -66,11 +78,12 @@ export function createPeer(useStunOrOpts = false, customIceServers = null) {
     iceServers = DEFAULT_STUN;
   }
   const cfg = { iceServers, iceCandidatePoolSize: 0 };
-  const hasTurn = iceServers.some((s) => {
-    const urls = Array.isArray(s?.urls) ? s.urls : [s?.urls];
-    return urls.some((u) => /^turns?:/i.test(String(u || '')));
-  });
-  if (opts.relayOnly && hasTurn) cfg.iceTransportPolicy = 'relay';
+  if (opts.relayOnly) {
+    if (!hasTurnServer(iceServers)) {
+      throw new Error('relay TURN non disponibile: collegamento annullato per non esporre il tuo IP');
+    }
+    cfg.iceTransportPolicy = 'relay';
+  }
   return new RTCPeerConnection(cfg);
 }
 

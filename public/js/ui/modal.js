@@ -20,6 +20,8 @@ function renderModalMessage(elNode, text) {
   }
 }
 
+let dismissCurrent = null;   // chiude (come "Annulla") il dialogo eventualmente aperto
+
 function showDialog({ title, message, link = null, inputPlaceholder = null, inputType = 'text', okText = t('menu.confirm'), cancelText = t('menu.cancel'), danger = false, hideCancel = false }) {
   const wrap = el('uc-modal');
   const titleEl = el('uc-modal-title');
@@ -30,6 +32,10 @@ function showDialog({ title, message, link = null, inputPlaceholder = null, inpu
   const cancelBtn = el('uc-modal-cancel');
 
   if (!wrap) return Promise.resolve(inputPlaceholder !== null ? null : false);
+
+  // Un solo dialogo alla volta: con due in ascolto sugli stessi pulsanti, un
+  // "Conferma" dato al secondo varrebbe anche per il primo.
+  dismissCurrent?.();
 
   titleEl.textContent = title || 'UrielChat';
   renderModalMessage(msgEl, message || '');
@@ -62,6 +68,7 @@ function showDialog({ title, message, link = null, inputPlaceholder = null, inpu
 
   return new Promise((resolve) => {
     const finish = (accepted) => {
+      dismissCurrent = null;
       wrap.hidden = true;
       okBtn.removeEventListener('click', onOk);
       cancelBtn.removeEventListener('click', onCancel);
@@ -71,6 +78,7 @@ function showDialog({ title, message, link = null, inputPlaceholder = null, inpu
     };
     const onOk = () => finish(true);
     const onCancel = () => finish(false);
+    dismissCurrent = onCancel;
     const onKey = (e) => {
       if (e.key === 'Escape') { e.preventDefault(); finish(false); }
       else if (e.key === 'Enter' && inputPlaceholder !== null) { e.preventDefault(); finish(true); }

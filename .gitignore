@@ -18,3 +18,9 @@ REVIEW_AND_IMPROVEMENT_PLAN.md
 # Command logs
 *-out.txt
 *-err.txt
+
+# Local presentation website (untracked)
+site/
+
+# Local TWA Android build & keystore (never tracked)
+twa/

@@ -13,7 +13,7 @@ import {
   ML_KEM_768_EK_BYTES, ML_KEM_768_DK_BYTES, ML_KEM_768_CT_BYTES, ML_KEM_768_SS_BYTES,
 } from '../public/js/crypto/ml-kem-768.js';
 import {
-  makeHandshake, finishHandshake, encryptMessage, decryptMessage, mixPqSecret, destroySession,
+  makeHandshake, finishHandshake, encryptMessage, decryptMessage, mixPqSecret, beginPqUpgrade, destroySession,
 } from '../public/js/crypto/session.js';
 import { toHex, sha256, concat } from '../public/js/crypto/util.js';
 
@@ -157,6 +157,34 @@ await test('Sessione ibrida PQ: upgrade in-band + messaggi pre-PQ e post-PQ + ze
 
   destroySession(sessA);
   destroySession(sessB);
+});
+
+await test('Upgrade PQ incrociato con messaggi in volo: le chiavi non divergono', async () => {
+  const [aliceId, bobId] = [await mkId(), await mkId()];
+  const [hsA, hsB] = [await makeHandshake(aliceId), await makeHandshake(bobId)];
+  const A = await finishHandshake(aliceId, hsA, hsB, bobId.ecdsaPubRaw, bobId.fingerprint, true);
+  const B = await finishHandshake(bobId, hsB, hsA, aliceId.ecdsaPubRaw, aliceId.fingerprint, false);
+  const send = async (from, to, m) => assert.equal(await decryptMessage(to, await encryptMessage(from, m)), m);
+
+  const { ek, dk } = mlKem768KeyGen();
+  beginPqUpgrade(A, dk);
+  const fInit = await encryptMessage(A, 'pq-init');
+  // Bob svuota la coda PRIMA di leggere pq-init; Alice conferma in automatico
+  assert.equal(await decryptMessage(A, await encryptMessage(B, 'in coda')), 'in coda');
+  const fAck = await encryptMessage(A, 'ack');
+  await decryptMessage(B, fInit);
+  const { ct, ss } = mlKem768Encaps(ek);
+  const fResp = await encryptMessage(B, 'pq-resp');
+  await mixPqSecret(B, ss);
+  assert.equal(await decryptMessage(B, fAck), 'ack');
+  await send(B, A, 'sorpasso');   // arriva prima di pq-resp (canale non ordinato)
+  assert.equal(await decryptMessage(A, fResp), 'pq-resp');
+  await mixPqSecret(A, mlKem768Decaps(dk, ct));
+
+  const before = toHex(A.dhSelf.pubRaw);
+  for (let i = 0; i < 4; i++) { await send(A, B, 'a' + i); await send(B, A, 'b' + i); }
+  assert.notEqual(toHex(A.dhSelf.pubRaw), before, 'dopo il mix il ratchet DH deve ripartire');
+  assert.equal(toHex(A.rootKey), toHex(B.rootKey));
 });
 
 /* ---------- 4. Vault cifrato con WebAuthn PRF ---------- */

@@ -181,6 +181,7 @@ export async function finishHandshake(identity, myHs, peerHs, peerEcdsaPubRaw, p
     isInitiator: Boolean(iAmInitiator),
     pqState: 'pending',
     pqPendingDk: null,
+    pqRequested: false,
     rootKey: root,
     dhSelf: { priv: myHs.ephPriv, pubRaw: myEphRaw },
     dhRemoteRaw: peerEphRaw,
@@ -258,6 +259,15 @@ export function destroySession(session) {
 }
 
 /**
+ * L'initiator ha chiesto l'upgrade PQ (pq-init in partenza): conserva la chiave
+ * di decapsulamento e sospende il proprio passo DH fino al mix del segreto.
+ */
+export function beginPqUpgrade(session, dk) {
+  session.pqPendingDk = dk;
+  session.pqRequested = true;
+}
+
+/**
  * Inietta il segreto condiviso ML-KEM-768 nella rootKey del Double Ratchet (ibrido PQ).
  * Eseguito sotto lock della sessione; azzera la vecchia rootKey e ss.
  */
@@ -279,7 +289,13 @@ export function mixPqSecret(session, ss) {
 export function encryptMessage(session, plaintext) {
   return withLock(session, async () => {
     if (session.destroyed) throw new Error('sessione chiusa');
-    if (session.dhNeedsRatchet) {
+    // Upgrade PQ in corso: il peer mescola il segreto nella rootKey appena spedita
+    // pq-resp. Un nostro passo DH fatto PRIMA di averlo ricevuto (es. un ack
+    // automatico) partirebbe dalla radice vecchia e le chiavi divergerebbero per
+    // sempre. Si resta quindi sulla catena corrente (frame validi anche per le
+    // versioni precedenti) e il passo DH avviene al primo invio dopo il mix.
+    const waitingPq = session.pqRequested && session.pqState === 'pending';
+    if (session.dhNeedsRatchet && !waitingPq) {
       const nextPair = await crypto.subtle.generateKey(
         { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
       const nextPubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', nextPair.publicKey));
@@ -348,7 +364,10 @@ export function decryptMessage(session, frame) {
 
     const cached = session.skipped.get(skipId) || (!frameDh ? session.skipped.get(n) : null);
     if (cached) {
-      msgKey = cached instanceof Uint8Array ? cached : cached.key;
+      // COPIA: se la decifratura fallisce msgKey viene azzerata, e la chiave in
+      // mappa deve restare intatta. Con lo stesso buffer, un frame falso la
+      // riduceva a 32 zeri: il successivo, cifrato con zeri, risultava autentico.
+      msgKey = (cached instanceof Uint8Array ? cached : cached.key).slice();
       usedSkippedKey = session.skipped.has(skipId) ? skipId : n;
     } else if (frameDh && frameDh !== remoteHex) {
       const prevCount = pn ?? recv.counter;
@@ -425,6 +444,7 @@ export function decryptMessage(session, frame) {
     session.badFrames = 0;
     const now = Date.now();
     if (usedSkippedKey !== null) {
+      zeroize(cached instanceof Uint8Array ? cached : cached.key);
       session.skipped.delete(usedSkippedKey);
     } else {
       if (nextRoot) {

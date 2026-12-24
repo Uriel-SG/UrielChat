@@ -18,7 +18,7 @@
  *     inviti (un broker può rimandare al mittente) sia i tentativi di terzi.
  */
 
-import { deriveSecretCallRooms } from './rendezvous.js';
+import { deriveSecretCallRooms, ROOM_EPOCH_MS } from './rendezvous.js';
 import { openEnvelope } from './envelope.js';
 import { decodePayload, fingerprintOf, verifyInviteSignature, INVITE_PREFIX } from './invite.js';
 import { concat, enc, toB64url, fromB64url, toHex } from '../crypto/util.js';
@@ -37,6 +37,7 @@ export const RING_PREFIX = 'UCR1.';
 const RING_DOMAIN = 'urielchat-ring-v1:';
 const RING_MAX_AGE_MS = 2 * 60 * 1000;
 const RING_COOLDOWN_MS = 20000;   // squillo + invito della stessa chiamata: una sola notifica
+const REFRESH_SUB_TIMEOUT_MS = 20000;   // un'iscrizione appesa non deve bloccare i rinnovi
 const RING_LEN = 8 + 16 + 65 + 65 + 64;   // ts, nonce, pk, ecdhPub, firma
 
 export function isRing(code) {
@@ -100,6 +101,24 @@ export async function verifyRing(contact, roomId, code, { seen, now = Date.now()
   return true;
 }
 
+const epochOf = (ms) => Math.floor(ms / ROOM_EPOCH_MS);
+
+/** Attende un'iscrizione entro `ms`; se arriva dopo, la annulla. */
+function withTimeout(subscription, ms) {
+  return new Promise((resolve, reject) => {
+    let late = false;
+    const timer = setTimeout(() => { late = true; reject(new Error('iscrizione scaduta')); }, ms);
+    if (typeof timer.unref === 'function') timer.unref();
+    subscription.then(
+      (off) => {
+        clearTimeout(timer);
+        if (late) { try { off?.(); } catch { /* già chiusa */ } } else resolve(off);
+      },
+      (err) => { clearTimeout(timer); reject(err); },
+    );
+  });
+}
+
 export class RingListener {
   /**
    * @param {object} p
@@ -111,8 +130,9 @@ export class RingListener {
     this.transport = transport;
     this.identity = identity;
     this.onCall = onCall;
-    this.subs = new Map();   // fingerprint -> { contact, off, seen }
+    this.subs = new Map();   // fingerprint -> { contact, rooms, epoch, seen… }
     this.stopped = false;
+    this.refreshing = false;
   }
 
   /** Numero di contatti attualmente in ascolto (diagnostica/watchdog). */
@@ -139,21 +159,67 @@ export class RingListener {
   }
 
   async _add(contact) {
-    const rooms = await deriveSecretCallRooms(this.identity, contact);
+    const now = Date.now();
+    const rooms = await deriveSecretCallRooms(this.identity, contact, now);
     const seen = new Set();        // buste già viste
     const ringSeen = new Set();    // squilli già visti
-    const state = { contact, seen, ringSeen, offs: [], lastRingAt: 0 };
+    const state = { contact, seen, ringSeen, rooms: new Map(), epoch: epochOf(now), lastRingAt: 0 };
     this.subs.set(contact.fingerprint, state);
     try {
       for (const room of rooms.listenOffers) {
-        const u = await this.transport.subscribe(room, (envelope) => {
-          this._onEnvelope(room, envelope, state).catch(() => { /* busta ostile */ });
-        });
-        state.offs.push(u);
+        state.rooms.set(room, await this._listen(room, state));
       }
     } catch {
       this._remove(contact.fingerprint);   // niente trasporto: nessuno squillo
     }
+  }
+
+  _listen(room, state) {
+    return this.transport.subscribe(room, (envelope) => {
+      this._onEnvelope(room, envelope, state).catch(() => { /* busta ostile */ });
+    });
+  }
+
+  /**
+   * Segue la rotazione oraria delle stanze. Va chiamato periodicamente: senza,
+   * dopo 1-2 ore ad app aperta chi chiama pubblica in stanze che nessuno ascolta
+   * più, mentre il canale risulta perfettamente sano.
+   * Prima si aprono le stanze nuove e solo dopo si lasciano le vecchie, quindi non
+   * c'è un istante di sordità; se la rete manca si riprova alla chiamata dopo.
+   */
+  async refreshEpoch(now = Date.now()) {
+    if (this.stopped || this.refreshing) return;
+    this.refreshing = true;
+    try {
+      for (const state of [...this.subs.values()]) {
+        if (state.epoch !== epochOf(now)) await this._refreshState(state, now);
+      }
+    } finally {
+      this.refreshing = false;
+    }
+  }
+
+  async _refreshState(state, now) {
+    const { listenOffers } = await deriveSecretCallRooms(this.identity, state.contact, now);
+    const active = () => !this.stopped && this.subs.get(state.contact.fingerprint) === state;
+    for (const room of listenOffers) {
+      if (!active()) return;
+      if (state.rooms.has(room)) continue;
+      let off;
+      try {
+        off = await withTimeout(this._listen(room, state), REFRESH_SUB_TIMEOUT_MS);
+      } catch {
+        return;   // epoch invariata: si ritenta al prossimo giro
+      }
+      if (!active()) { try { off?.(); } catch { /* già chiusa */ } return; }
+      state.rooms.set(room, off);
+    }
+    for (const [room, off] of [...state.rooms]) {
+      if (listenOffers.includes(room)) continue;
+      state.rooms.delete(room);
+      try { off?.(); } catch { /* già chiusa */ }
+    }
+    state.epoch = epochOf(now);
   }
 
   async _onEnvelope(roomId, envelope, state) {
@@ -208,8 +274,8 @@ export class RingListener {
 
   _remove(fingerprint) {
     const state = this.subs.get(fingerprint);
-    if (state?.offs) {
-      for (const u of state.offs) { try { u?.(); } catch { /* già chiusa */ } }
+    if (state) {
+      for (const u of state.rooms.values()) { try { u?.(); } catch { /* già chiusa */ } }
     }
     this.subs.delete(fingerprint);
   }

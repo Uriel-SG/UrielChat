@@ -187,5 +187,38 @@ await check('verifyRing: rifiuta squilli scaduti o malformati', async () => {
   await assert.rejects(() => verifyRing(contact, rooms.offer, 'UCR1.!!'), /base64url/);
 });
 
+await check('app aperta per ore: le stanze seguono la rotazione oraria', async () => {
+  const realNow = Date.now;
+  const start = realNow();
+  try {
+    const { transport, calls, listener } = await setup();
+    const old = [...transport.subs.keys()];
+    for (const h of [1, 2, 3, 9]) {
+      Date.now = () => start + h * 3600000;
+      await listener.refreshEpoch();
+      const now = await deriveSecretCallRooms(me, contact);
+      assert.deepEqual([...transport.subs.keys()].sort(), [...now.listenOffers].sort(), h + 'h: solo le 3 stanze correnti');
+      await deliverCode(transport, await makeRing(bob, now.offer), bob, now.offer);
+      assert.equal(calls.length, [1, 2, 3, 9].indexOf(h) + 1, 'squillo dopo ' + h + 'h');
+    }
+    assert.ok(old.every((r) => !transport.subs.has(r)));
+  } finally { Date.now = realNow; }
+});
+
+await check('rotazione con rete assente: tiene le stanze vecchie e ritenta', async () => {
+  const { transport, listener } = await setup();
+  const later = Date.now() + 5 * 3600000;
+  const subscribe = transport.subscribe;
+  transport.subscribe = async () => { throw new Error('offline'); };
+  await listener.refreshEpoch(later);
+  assert.equal(transport.subs.size, 3);
+  transport.subscribe = subscribe;
+  await listener.refreshEpoch(later);
+  const { listenOffers } = await deriveSecretCallRooms(me, contact, later);
+  assert.deepEqual([...transport.subs.keys()].sort(), [...listenOffers].sort());
+  listener.stop();
+  assert.equal(transport.subs.size, 0);
+});
+
 console.log(`\n${passed} test passati, ${failed} falliti`);
 process.exit(failed ? 1 : 0);

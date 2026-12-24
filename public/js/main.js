@@ -7,15 +7,17 @@
 
 import { createIdentity, loadIdentity, sanitizeAlias, exportIdentityKeys, importIdentityKeys } from './crypto/identity.js';
 import { formatFingerprint, safetyNumber, toHex, enc, sha256 } from './crypto/util.js';
-import { encryptMessage, decryptMessage, destroySession, mixPqSecret } from './crypto/session.js';
+import { encryptMessage, decryptMessage, destroySession, mixPqSecret, beginPqUpgrade } from './crypto/session.js';
 import {
   mlKem768KeyGen, mlKem768Encaps, mlKem768Decaps,
   ML_KEM_768_EK_BYTES, ML_KEM_768_CT_BYTES,
 } from './crypto/ml-kem-768.js';
-import { drawQr, createPeer } from './net/channel.js';
+import { drawQr, createPeer, hasTurnServer } from './net/channel.js';
 import { hostConnection, joinConnection } from './net/connect.js';
 import { isWebRtcAvailable } from './net/wss-channel.js';
-import { INVITE_PREFIX, ANSWER_PREFIX } from './net/invite.js';
+import {
+  INVITE_PREFIX, ANSWER_PREFIX, decodePayload, fingerprintOf, verifyInviteSignature,
+} from './net/invite.js';
 import { canScanQr, ensureVideoPlaying, startScanLoop } from './scan.js';
 import { RendezvousClient } from './net/rendezvous.js';
 import { sealEnvelope, openEnvelope } from './net/envelope.js';
@@ -507,11 +509,34 @@ function consumePendingDeepLinkInvite() {
   if (!pendingDeepLinkInvite || !identity || !isVaultUnlocked()) return false;
   const code = pendingDeepLinkInvite;
   pendingDeepLinkInvite = null;
+  confirmDeepLinkInvite(code).catch((err) => toast(t('join.failed', { err: errMsg(err) }), 6000));
+  return true;
+}
+
+/**
+ * Un link può aprirlo chiunque (anche un sito che reindirizza qui): rispondere
+ * all'invito rivela alias, chiave e IP, quindi serve SEMPRE un sì esplicito.
+ * Prima della conferma l'invito si legge solo in locale: nessuna rete.
+ */
+async function confirmDeepLinkInvite(code) {
+  const inv = await decodePayload(code);
+  const fp = await fingerprintOf(inv.pk, inv.ecdhPub);
+  if (!(await verifyInviteSignature(inv))) throw new Error('firma o scadenza invito non valida');
+  const known = loadContacts().find((c) => c.fingerprint === fp);
+  const ok = await confirmModal(
+    known ? t('deeplink.bodyKnown', { alias: known.alias }) : t('deeplink.body', { alias: inv.alias }),
+    { title: t('deeplink.title'), okText: t('deeplink.ok'), cancelText: t('deeplink.no') },
+  );
+  if (!ok) return;
+  if (!isVaultUnlocked()) {   // app bloccata nel frattempo: si richiede dopo lo sblocco
+    pendingDeepLinkInvite = pendingDeepLinkInvite || code;
+    return;
+  }
+  if (activeConn?.session && !activeConn.gone) return;
   showScreen('screen-join');
   $('tab-paste')?.click();
   if ($('input-invite')) $('input-invite').value = code;
-  acceptInvite(code);
-  return true;
+  await acceptInvite(code);
 }
 
 captureDeepLinkFromHash();
@@ -574,8 +599,19 @@ let cachedTurnIce = null;
  * 2. Se STUN è spento -> null (solo LAN offline)
  * 3. Credenziali effimere TURN+STUN dal Worker (cache 30 min, timeout 2.5s)
  * 4. Fallback silenzioso a DEFAULT_STUN (null)
+ *
+ * Eccezione: con "Solo relay TURN" il ripiego su STUN rivelerebbe l'IP, quindi
+ * senza un TURN utilizzabile ci si ferma con un errore chiaro.
  */
 async function resolveIceServers() {
+  const relayOnly = useRelayOnly();
+  // chi nasconde l'IP non ha un ripiego: vale la pena aspettare di più
+  const servers = await fetchIceServers(relayOnly ? 8000 : 2500);
+  if (relayOnly && !hasTurnServer(servers)) throw new Error(t('err.relayNoTurn'));
+  return servers;
+}
+
+async function fetchIceServers(timeoutMs) {
   const custom = getCustomIceServers();
   if (custom) return custom;
   if (!useStun()) return null;
@@ -584,7 +620,7 @@ async function resolveIceServers() {
   const base = pushBase(cfg.url || DEFAULT_PUSH_URL);
   if (!base) return null;
   const ctrl = new AbortController();
-  const to = setTimeout(() => ctrl.abort(), 2500);
+  const to = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(base + '/turn/ice', { method: 'POST', signal: ctrl.signal });
     if (!res.ok) return null;
@@ -1262,7 +1298,7 @@ async function startPqHandshake(session) {
   if (activeConn?.session !== session) return;
   const { ek, dk } = mlKem768KeyGen();
   if (activeConn?.session !== session || session.destroyed) { dk.fill(0); return; }
-  session.pqPendingDk = dk;
+  beginPqUpgrade(session, dk);
   await sendEncryptedPayload(JSON.stringify({ k: 'pq-init', alg: 'ML-KEM-768', ek: toB64(ek) }));
 }
 
@@ -2085,6 +2121,13 @@ async function setupVcallPc(stream) {
   return pc;
 }
 
+/** Spegne microfono e audio di una chiamata fallita prima di diventare `vcall`. */
+function releaseVoiceMedia(stream, audioCtx) {
+  if (vcall?.stream === stream) return;   // ci pensa endVoiceCall
+  for (const tr of stream.getTracks()) { try { tr.stop(); } catch {} }
+  if (audioCtx) { try { audioCtx.close(); } catch {} }
+}
+
 async function startVoiceCall() {
   if (!activeConn?.channel || activeConn.gone || activeConn.channel.readyState !== 'open') return;
   if (activeConn.channel.isWssOnly || !isWebRtcAvailable()) {
@@ -2112,6 +2155,7 @@ async function startVoiceCall() {
     await pc.setLocalDescription(offer);
     await sendEncryptedPayload(JSON.stringify({ k: 'vcall-offer', sdp: offer.sdp }));
   } catch (err) {
+    releaseVoiceMedia(stream, audioCtx);
     endVoiceCall(false);
     toast(t('chat.sendFailed', { err: errMsg(err) }), 5000);
   }
@@ -2144,8 +2188,10 @@ async function acceptIncomingVoiceCall() {
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     await sendEncryptedPayload(JSON.stringify({ k: 'vcall-answer', sdp: answer.sdp }));
-  } catch {
+  } catch (err) {
+    releaseVoiceMedia(stream, audioCtx);
     endVoiceCall(true);
+    toast(t('err.generic', { err: errMsg(err) }), 5000);
   }
 }
 
@@ -3441,7 +3487,11 @@ function ringHealthy() {
 function repairRinging() {
   if (!identity || !ringEnabled() || !isVaultUnlocked()) return;
   if (!loadContacts().some((c) => c.ecdhPub)) return;
-  if (ringHealthy()) return;
+  if (ringHealthy()) {
+    // canale sano, ma le stanze cambiano ogni ora: vanno seguite
+    if (!ringStarting) ringListener?.refreshEpoch().catch(() => { /* si riprova al prossimo giro */ });
+    return;
+  }
   restartRinging();
 }
 

@@ -444,6 +444,13 @@ const DICT = {
     'err.generic': 'Error: {err}',
     'err.unknown': 'unknown error',
     'err.hostWait': 'Error: {err}',
+    'err.relayNoTurn': 'TURN relay unavailable: connection stopped so your IP is not exposed. Try again shortly, or change "TURN relay only" in Settings.',
+
+    'deeplink.title': 'Open this chat?',
+    'deeplink.body': 'You opened an invite link from someone calling themselves **{alias}**.\n\nIf you accept, they will receive your name, your public key and — unless you use Tor mode or "TURN relay only" — your IP address.\n\nAccept only if you were expecting this invite.',
+    'deeplink.bodyKnown': 'You opened an invite link from your saved contact **{alias}**. Connect now?',
+    'deeplink.ok': 'Accept',
+    'deeplink.no': 'Ignore',
 
     'history.sub': 'Encrypted local history',
     'history.btnTitle': 'View saved chat history',
@@ -866,6 +873,13 @@ const DICT = {
     'err.generic': 'Errore: {err}',
     'err.unknown': 'sconosciuto',
     'err.hostWait': 'Errore: {err}',
+    'err.relayNoTurn': 'Relay TURN non disponibile: collegamento fermato per non esporre il tuo IP. Riprova tra poco, oppure cambia "Solo relay TURN" nelle Impostazioni.',
+
+    'deeplink.title': 'Aprire questa chat?',
+    'deeplink.body': 'Hai aperto un link di invito di qualcuno che si presenta come **{alias}**.\n\nSe accetti riceverà il tuo nome, la tua chiave pubblica e — se non usi la modalità Tor o "Solo relay TURN" — il tuo indirizzo IP.\n\nAccetta solo se aspettavi questo invito.',
+    'deeplink.bodyKnown': 'Hai aperto un link di invito del tuo contatto salvato **{alias}**. Vuoi collegarti?',
+    'deeplink.ok': 'Accetta',
+    'deeplink.no': 'Ignora',
 
     'history.sub': 'Cronologia locale cifrata',
     'history.btnTitle': 'Apri cronologia chat',

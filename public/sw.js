@@ -12,7 +12,7 @@
  * indesiderabili aggiornamenti (cache "avvelenata" durante lo sviluppo).
  */
 
-const CACHE = 'urielchat-v69'; // bump = la vecchia cache viene eliminata
+const CACHE = 'urielchat-v70'; // bump = la vecchia cache viene eliminata
 const APP_SHELL = [
   './',
   './index.html',

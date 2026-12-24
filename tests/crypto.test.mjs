@@ -299,5 +299,35 @@ await check('anti CPU-DoS: blocca sessione dopo 5 frame manomessi e destroySessi
   await assert.rejects(() => encryptMessage(sA, 'dopo'), /sessione chiusa/);
 });
 
+await check('chiave saltata: un frame falso non la azzera né permette di falsificare messaggi', async () => {
+  const mk = async () => {
+    const s = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+    const d = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    const ecdsaPubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', s.publicKey));
+    const ecdhPubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', d.publicKey));
+    return { ecdsaPriv: s.privateKey, ecdhPriv: d.privateKey, ecdsaPubRaw, ecdhPubRaw,
+      fingerprint: toHex(await sha256(concat(ecdsaPubRaw, ecdhPubRaw))) };
+  };
+  const [a, b] = [await mk(), await mk()];
+  const [ha, hb] = [await makeHandshake(a), await makeHandshake(b)];
+  const sA = await finishHandshake(a, ha, hb, b.ecdsaPubRaw, b.fingerprint, true);
+  const sB = await finishHandshake(b, hb, ha, a.ecdsaPubRaw, a.fingerprint, false);
+  const f0 = await encryptMessage(sA, 'in ritardo');
+  assert.equal(await decryptMessage(sB, await encryptMessage(sA, 'primo')), 'primo');
+  await assert.rejects(() => decryptMessage(sB, { ...f0, ct: new Uint8Array(f0.ct.length) }), /decifratura fallita/);
+  // frame cifrato con la chiave di soli zeri: nessun segreto della sessione
+  const iv = new Uint8Array(12);
+  new DataView(iv.buffer).setUint32(8, f0.n);
+  const padded = new Uint8Array(256);
+  padded.set([0, 0, 0, 5, ...new TextEncoder().encode('FALSO')]);
+  const zero = await crypto.subtle.importKey('raw', new Uint8Array(32), 'AES-GCM', false, ['encrypt']);
+  const additionalData = concat(new TextEncoder().encode(a.fingerprint), fromHex(f0.dh));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, zero, padded));
+  await assert.rejects(() => decryptMessage(sB, { ...f0, ct }), /decifratura fallita/);
+  // il messaggio vero, arrivato tardi, si legge ancora (una volta sola)
+  assert.equal(await decryptMessage(sB, f0), 'in ritardo');
+  await assert.rejects(() => decryptMessage(sB, f0), /chiave non disponibile/);
+});
+
 console.log(`\n${passed} test passati, ${failed} falliti`);
 process.exit(failed ? 1 : 0);
