@@ -432,12 +432,12 @@ $('form-wiz-pin').addEventListener('submit', async (e) => {
     contactsCache = await loadVaultContacts();
     refreshLockUI();
     toast(t('lock.pinOk'));
-    wizPinValue = pin;
     $('input-wiz-pin').value = '';
     $('input-wiz-pin2').value = '';
-    const bioOk = await isBiometricSupported().catch(() => false);
-    if (bioOk) setWizardStep('bio');
-    else await goToWizardNotifOrHome();
+    if (isBiometricSupported()) {
+      wizPinValue = pin;   // serve solo al passo biometrico
+      setWizardStep('bio');
+    } else await goToWizardNotifOrHome();
   } catch (err) {
     errEl.textContent = t('lock.pinErr', { err: errMsg(err) });
   }

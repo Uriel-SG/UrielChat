@@ -100,6 +100,10 @@ check('manifest: id relativo allo scope (funziona anche in sottocartella)', () =
   assert.equal(manifest.scope, './');
 });
 
+check('manifest: start_url senza redirect (Cloudflare risponde 308 a /index.html)', () => {
+  assert.equal(manifest.start_url, './');
+});
+
 check('CSP: header di produzione coerente col meta (regressione intersezione)', () => {
   const meta = html.match(/http-equiv="Content-Security-Policy"\s*\n?\s*content="([^"]+)"/);
   assert.ok(meta, 'CSP meta non trovata');

@@ -13,7 +13,10 @@ async function check(name, fn) {
   try { await fn(); passed++; console.log('  ok -', name); }
   catch (e) { failed++; console.error('  FAIL -', name, '\n   ', e.message); }
 }
-const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
+// Attende che le buste consegnate siano state elaborate DAVVERO: con un'attesa
+// fissa (15 ms) la suite falliva a caso quando la CPU era occupata.
+const inFlight = [];
+const wait = () => Promise.all(inFlight.splice(0));
 
 const DTLS_FP_HEX = '3af19c02779e5d1b44c82f6a9103bd5e2c7f41a088126d3be59f4c07aa31d264';
 const DTLS_FP_COLON = DTLS_FP_HEX.match(/../g).map((b) => b.toUpperCase()).join(':');
@@ -89,6 +92,12 @@ async function setup(contacts = [contact]) {
   const listener = new RingListener({
     transport, identity: me, onCall: (c, meta) => calls.push({ c, meta }),
   });
+  const onEnvelope = listener._onEnvelope.bind(listener);
+  listener._onEnvelope = (...args) => {
+    const done = onEnvelope(...args);
+    inFlight.push(done);
+    return done;
+  };
   await listener.setContacts(contacts);
   return { transport, calls, listener };
 }

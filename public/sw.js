@@ -12,7 +12,7 @@
  * indesiderabili aggiornamenti (cache "avvelenata" durante lo sviluppo).
  */
 
-const CACHE = 'urielchat-v70'; // bump = la vecchia cache viene eliminata
+const CACHE = 'urielchat-v71'; // bump = la vecchia cache viene eliminata
 const APP_SHELL = [
   './',
   './index.html',
@@ -61,12 +61,23 @@ const APP_SHELL = [
   './icons/bg_cyber.webp',
 ];
 
+/**
+ * Copia "pulita" di una risposta arrivata dopo un redirect. Cloudflare Pages
+ * risponde 308 a /index.html: il browser RIFIUTA una risposta con
+ * `redirected: true` per aprire una pagina, quindi l'app installata (che parte
+ * da /index.html) offline non si apriva pur avendo tutto in cache.
+ */
+async function withoutRedirect(res) {
+  if (!res.redirected) return res;
+  return new Response(await res.blob(), { status: res.status, statusText: res.statusText, headers: res.headers });
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
     await Promise.all(APP_SHELL.map(async (u) => {
       const res = await fetch(new Request(u, { cache: 'reload' }));
-      if (res.ok) await cache.put(u, res);
+      if (res.ok) await cache.put(u, await withoutRedirect(res));
     }));
     await self.skipWaiting();
   })());
@@ -96,7 +107,7 @@ self.addEventListener('fetch', (event) => {
       const isCode = req.mode === 'navigate' || /\.(?:html|css|js|webmanifest)$/i.test(url.pathname);
       const res = await fetch(isCode ? new Request(req, { cache: 'no-cache' }) : req);
       if (res.ok && res.type === 'basic') {
-        const put = cache.put(req, res.clone()).catch(() => {});
+        const put = withoutRedirect(res.clone()).then((r) => cache.put(req, r)).catch(() => {});
         try { event.waitUntil(put); } catch { /* evento già concluso */ }
       }
       return res;
