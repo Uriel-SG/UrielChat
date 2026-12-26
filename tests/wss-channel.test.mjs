@@ -230,6 +230,20 @@ await check('WssChannel: bufferizza frame arrivati prima di addEventListener(mes
   chB.close();
 });
 
+await check('bufferedAmount: cresce con gli invii e torna a zero quando sono partiti', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const ch = new WssChannel({ roomId: 'c'.repeat(32), transport: { publish: () => gate, close() {} } });
+  ch.readyState = 'open';
+  ch.send('x'.repeat(1000));
+  ch.send('y'.repeat(500));
+  assert.equal(ch.bufferedAmount, 1500);
+  release();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ch.bufferedAmount, 0);
+  ch.close(false);
+});
+
 await check('RoomDO live:true: broadcast a peer senza echo al mittente e ZERO persistenza SQLite/blobs', async () => {
   const sentToSender = [];
   const sentToPeer = [];

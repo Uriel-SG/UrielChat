@@ -35,7 +35,7 @@ import {
   HISTORY_KEY, MAX_HISTORY_FILE_BYTES, isHistoryEnabled, setHistoryEnabled,
   hasContactHistory, loadContactHistory, appendHistoryEntry,
   deleteHistoryEntry, clearContactHistory, replaceContactHistory,
-  loadOutbox, saveOutbox, forgetHistoryKey,
+  loadOutbox, saveOutbox, loadOutboxFile, forgetHistoryKey,
 } from './store/history.js';
 import {
   validateBackupPassword, encryptBackupPayload, decryptBackupPayload,
@@ -1227,7 +1227,7 @@ function finishConnection(ready) {
   chatTtlSec = 0;
   sessionHistoryBuf = [];
   incomingFiles.clear();
-  clearPendingAttachment();
+  if (!resumeInChat) { clearPendingAttachment(); ++chatOpenSeq; }   // stessa chat: l'allegato scelto resta pronto
   if ($('menu-ttl')) $('menu-ttl').textContent = t('chat.ttlMenu', { val: t('menu.cancel') === 'Cancel' ? 'Off' : 'Off' });
   activeConn = {
     ...(activeConn || {}),
@@ -1411,13 +1411,15 @@ function onPeerGone(channel) {
   clearTimeout(peerTypingTimer);
   peerTypingTimer = null;
   stopLocalTyping(false);
-  stopVoiceRecording(true);
   endVoiceCall(false);
   closeAttachMenu();
-  clearPendingAttachment();
   touchContact(activeConn.peerFingerprint);
   const canQueueWhileAway = Boolean(activeConn.peerAway && !activeConn.explicitBye);
   const saved = callableContact(activeConn.peerFingerprint);
+  if (!saved && !canQueueWhileAway) {   // altrimenti allegato e vocale si possono ancora mettere in attesa
+    stopVoiceRecording(true);
+    clearPendingAttachment();
+  }
   if (saved) {
     // contatto salvato: la chat resta aperta e scrivere lo richiama
     addSystemMsg(t(canQueueWhileAway ? 'chat.peerAwayFrozen' : 'chat.peerGoneWrite'));
@@ -1435,7 +1437,7 @@ function onPeerGone(channel) {
   }
   $('input-message').disabled = !canQueueWhileAway;
   $('btn-send').disabled = !canQueueWhileAway;
-  $('btn-attach').disabled = true;
+  $('btn-attach').disabled = !canQueueWhileAway;
   if ($('btn-voice-call')) $('btn-voice-call').disabled = true;
   try { channel.close(); } catch { /* già chiuso */ }
   restartRinging();
@@ -1789,7 +1791,8 @@ function stopVoiceRecording(discard = false) {
 }
 
 async function startVoiceRecording() {
-  if (!activeConn?.channel || activeConn.gone || activeConn.channel.readyState !== 'open') return;
+  if (!canCompose()) return;
+  const peerFp = activeConn.peerFingerprint;
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
     toast(t('chat.voiceNoMic'), 5000);
     return;
@@ -1822,7 +1825,7 @@ async function startVoiceRecording() {
     const chunks = voiceChunks.slice();
     voiceChunks = [];
     cleanupVoiceStream();
-    if (discard || !chunks.length || !activeConn?.session || activeConn.gone) return;
+    if (discard || !chunks.length || !canCompose(peerFp)) return;
     try {
       const blob = new Blob(chunks, { type: recMime });
       const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -1870,18 +1873,20 @@ function stagePreparedAttachment(prep) {
 }
 
 async function sendCurrentLocation() {
-  if (!activeConn?.channel || activeConn.gone || activeConn.channel.readyState !== 'open') return;
+  if (!canCompose()) return;
+  const peerFp = activeConn.peerFingerprint;
   if (!navigator.geolocation?.getCurrentPosition) {
     toast(t('chat.locErr', { err: 'unsupported' }), 5000);
     return;
   }
   toast(t('chat.locGetting'), 2500);
   navigator.geolocation.getCurrentPosition(async (pos) => {
-    if (!activeConn?.channel || activeConn.gone || activeConn.channel.readyState !== 'open') return;
+    if (!canCompose(peerFp)) return;
     const lat = Number(pos.coords.latitude);
     const lon = Number(pos.coords.longitude);
     const acc = Number.isFinite(pos.coords.accuracy) ? Math.round(pos.coords.accuracy) : null;
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    if (!chatIsOpen()) { queueOutgoing([{ t: 'l', lat, lon, acc }]); return; }
     const ttl = chatTtlSec;
     const msgId = toHex(crypto.getRandomValues(new Uint8Array(8)));
     try {
@@ -1954,17 +1959,74 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('img-lightbox') && !$('img-lightbox').hidden) closeImageLightbox();
 });
 
-// Messaggi scritti mentre il contatto non è collegato: partono al prossimo
-// collegamento. Sopravvivono alla chiusura dell'app (cifrati su disco), tranne
-// quelli effimeri o scritti con la cronologia spenta, che restano solo in RAM.
+// Messaggi, file e posizioni inviati mentre il contatto non è collegato: partono
+// al prossimo collegamento. Sopravvivono alla chiusura dell'app (cifrati su disco),
+// tranne quelli effimeri o con la cronologia spenta, che restano solo in RAM.
+// Voci: { id, ts, ttl, disk } + { text } | { t:'f', name, mime, size, bytes? } | { t:'l', lat, lon, acc }
 const pendingOutbox = new Map();
 let outboxReady = Promise.resolve();
+let chatOpenSeq = 0;             // conversazione a video: chi carica file da disco controlla che sia ancora quella
+const OUTBOX_MAX_FILE_BYTES = 30 * 1024 * 1024;   // allegati in attesa per contatto
 
 function setOutbox(fp, items) {
   if (!fp) return;
   if (items.length) pendingOutbox.set(fp, items);
   else pendingOutbox.delete(fp);
-  saveOutbox(fp, items.filter((it) => it.disk)).catch(() => { /* resta in RAM */ });
+  saveOutbox(fp, items.filter((it) => it.disk)).then((failed) => {
+    if (!failed.length) return;
+    for (const it of pendingOutbox.get(fp) || []) if (failed.includes(it.id)) it.disk = false;
+    toast(t('chat.queueRamOnly'), 7000);
+  }).catch(() => { /* resta in RAM */ });
+}
+
+/** Il canale con il contatto è aperto: si invia subito. */
+function chatIsOpen() {
+  return Boolean(activeConn?.channel && activeConn.session && !activeConn.gone && activeConn.channel.readyState === 'open');
+}
+
+/** Si può scrivere o allegare: subito, oppure lasciando in attesa. `fp` = ancora con lui. */
+function canCompose(fp = activeConn?.peerFingerprint) {
+  if (!activeConn || activeConn.peerFingerprint !== fp) return false;
+  if (chatIsOpen() || activeConn.calling) return true;
+  if (activeConn.idle) return Boolean(callableContact(fp));
+  return Boolean(activeConn.peerAway && !activeConn.explicitBye);
+}
+
+/** Mostra una voce in attesa. I file riletti da disco vanno prima caricati. */
+function renderOutboxItem(item, status) {
+  const opts = { id: item.id, ttlSec: item.ttl, ts: item.ts, status };
+  if (item.t === 'f') {
+    if (item.bytes) addFileMsg({ name: item.name, mime: item.mime, bytes: item.bytes }, true, opts);
+  } else if (item.t === 'l') addLocationMsg(item, true, opts);
+  else addChatMsg(item.text, true, opts);
+}
+
+async function loadItemBytes(fp, item) {
+  if (item.t === 'f' && !item.bytes) item.bytes = await loadOutboxFile(fp, item.id).catch(() => null);
+  return item;
+}
+
+/** Mette in attesa e avvisa il contatto (un solo avviso, anche per più voci). */
+function queueOutgoing(parts) {
+  const fp = activeConn.peerFingerprint;
+  const ttl = chatTtlSec;
+  const disk = !ttl && isHistoryEnabled() && isSavedContactFp(fp);
+  const items = parts.map((p) => ({ ...p, id: toHex(crypto.getRandomValues(new Uint8Array(8))), ttl, ts: Date.now(), disk }));
+  setOutbox(fp, [...(pendingOutbox.get(fp) || []), ...items]);
+  for (const it of items) renderOutboxItem(it, 'queued');
+  touchContact(fp);
+  if (activeConn.idle) {
+    const saved = callableContact(fp);
+    if (saved) startCall(saved, { inChat: true });   // scrivere è il gesto che avvisa il contatto
+  } else if (!activeConn.calling) {
+    const known = loadContacts().find((c) => c.fingerprint === fp);
+    if (known) wakeContactBestEffort(known);
+  }
+}
+
+function outboxHasRoomFor(bytes) {
+  const waiting = pendingOutbox.get(activeConn?.peerFingerprint) || [];
+  return waiting.reduce((n, it) => n + (it.t === 'f' ? it.size : 0), bytes.length) <= OUTBOX_MAX_FILE_BYTES;
 }
 
 /** Rilegge da disco i messaggi rimasti in attesa dall'ultima apertura. */
@@ -1984,31 +2046,112 @@ function hydrateOutbox() {
   return outboxReady;
 }
 
+const SEND_BUFFER_MAX = 1024 * 1024;   // oltre, il canale si intasa e può chiudersi
+const FILE_ACK_MS = 30000;
+const ackWaiters = new Map();          // id del file -> conferma di ricezione
+
+/** Invia un file a pezzi. Si ferma se la chat cambia o se `wanted()` diventa falso. */
+async function sendFileFrames({ id, name, mime, bytes, ttl }, wanted = () => true) {
+  const { channel } = activeConn;
+  const push = async (obj) => {
+    while (channel.bufferedAmount > SEND_BUFFER_MAX && channel.readyState === 'open') {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    if (activeConn?.channel !== channel || !wanted()) throw new Error(t('chat.peerGoneSend'));
+    await sendEncryptedPayload(JSON.stringify(obj));
+  };
+  const chunks = channel.isWssOnly ? chunkBytes(bytes, 8 * 1024) : chunkBytes(bytes);
+  await push({ k: 'file-start', id, name, mime, total: bytes.length, count: chunks.length });
+  for (let i = 0; i < chunks.length; i++) await push({ k: 'file-chunk', id, i, d: toB64(chunks[i]) });
+  await push({ k: 'file-end', id, ttl });
+}
+
+/** true quando il contatto conferma di avere il file; false se cade la linea o non conferma. */
+function waitFileAck(id, channel) {
+  return new Promise((resolve) => {
+    const done = (ok) => {
+      clearInterval(timer);
+      ackWaiters.delete(id);
+      channel.removeEventListener('close', onClose);
+      resolve(ok);
+    };
+    const onClose = () => done(false);
+    let idleSince = Date.now();
+    const timer = setInterval(() => {
+      if (channel.readyState !== 'open') done(false);
+      else if (channel.bufferedAmount > 0) idleSince = Date.now();   // sta ancora partendo
+      else if (Date.now() - idleSince > FILE_ACK_MS) done(false);
+    }, 1000);
+    ackWaiters.set(id, () => done(true));
+    channel.addEventListener('close', onClose);
+  });
+}
+
+let flushingChannel = null;
+
+/**
+ * Consegna ciò che è in attesa, in ordine. Una voce lascia la coda solo dopo
+ * l'invio; un file solo dopo la conferma del contatto, perché può interrompersi a
+ * metà: in quel caso riparte al prossimo collegamento.
+ */
 async function flushPendingOutbox(peerFp) {
   await outboxReady;
-  if (!peerFp || !activeConn?.channel || !activeConn?.session || activeConn.gone || activeConn.channel.readyState !== 'open') return;
-  const q = pendingOutbox.get(peerFp);
-  if (!q || !q.length) return;
-  pendingOutbox.delete(peerFp);
-  for (let i = 0; i < q.length; i++) {
-    const item = q[i];
-    try {
-      await sendEncryptedPayload(JSON.stringify({ k: 'm', id: item.id, text: item.text, ttl: item.ttl }));
-      const existing = $('chat-log')?.querySelector(`[data-msg-id="${item.id}"][data-msg-out="1"] .msg-status`);
-      if (existing) setMsgStatus(item.id, 'sent');
-      else addChatMsg(item.text, true, { id: item.id, ttlSec: item.ttl, ts: item.ts, status: 'sent' });
-      if (!item.ttl) {
-        persistChatEntry(peerFp, { id: item.id, t: 'm', out: true, ts: item.ts || Date.now(), text: item.text });
+  const channel = activeConn?.channel;
+  const live = () => chatIsOpen() && activeConn.channel === channel && activeConn.peerFingerprint === peerFp;
+  if (!peerFp || !channel || !live() || flushingChannel === channel) return;
+  flushingChannel = channel;
+  const skipped = new Set();
+  const queue = () => pendingOutbox.get(peerFp) || [];
+  const remove = (id) => { if (queue().some((it) => it.id === id)) setOutbox(peerFp, queue().filter((it) => it.id !== id)); };
+  const shown = (id) => $('chat-log').querySelector(`[data-msg-id="${id}"][data-msg-out="1"]`);
+  try {
+    for (;;) {
+      const item = queue().find((it) => !skipped.has(it.id));
+      if (!item || !live()) break;
+      if (item.t === 'f') {
+        await loadItemBytes(peerFp, item);
+        if (!live()) break;
+        if (!item.bytes) { remove(item.id); continue; }   // illeggibile: non potrà mai partire
+        if (!shown(item.id)) renderOutboxItem(item, 'queued');
+        const wanted = () => queue().some((it) => it.id === item.id);   // eliminato mentre partiva
+        const acked = waitFileAck(item.id, channel);
+        try {
+          await sendFileFrames(item, wanted);
+        } catch (err) {
+          ackWaiters.get(item.id)?.();
+          if (live() && !wanted()) continue;
+          throw err;
+        }
+        if (!(await acked)) {
+          if (live()) setMsgStatus(item.id, 'queued');
+          skipped.add(item.id);
+          continue;
+        }
+        setMsgStatus(item.id, 'delivered');
+      } else {
+        await sendEncryptedPayload(JSON.stringify(item.t === 'l'
+          ? { k: 'loc', id: item.id, lat: item.lat, lon: item.lon, acc: item.acc, ttl: item.ttl }
+          : { k: 'm', id: item.id, text: item.text, ttl: item.ttl }));
+        if (!live()) break;
+        if (shown(item.id)) setMsgStatus(item.id, 'sent');
+        else renderOutboxItem(item, 'sent');
       }
-      if (item.disk) {
-        const left = [...q.slice(i + 1), ...(pendingOutbox.get(peerFp) || [])];
-        saveOutbox(peerFp, left.filter((it) => it.disk)).catch(() => {});
-      }
-    } catch {
-      setOutbox(peerFp, [...q.slice(i), ...(pendingOutbox.get(peerFp) || [])]);
-      refreshChatOffer();
-      break;
+      if (!item.ttl && queue().some((it) => it.id === item.id)) persistOutboxItem(peerFp, item);
+      remove(item.id);
     }
+  } catch { /* resta in attesa per il prossimo collegamento */ } finally {
+    if (flushingChannel === channel) flushingChannel = null;
+    if (activeConn) refreshChatOffer();
+  }
+}
+
+/** Consegnato: dalla coda passa alla cronologia (i file oltre il limite no, come quelli inviati subito). */
+function persistOutboxItem(fp, item) {
+  const base = { id: item.id, out: true, ts: item.ts || Date.now() };
+  if (item.t === 'l') persistChatEntry(fp, { ...base, t: 'l', lat: item.lat, lon: item.lon, acc: item.acc });
+  else if (item.t !== 'f') persistChatEntry(fp, { ...base, t: 'm', text: item.text });
+  else if (item.size <= MAX_HISTORY_FILE_BYTES) {
+    persistChatEntry(fp, { ...base, t: 'f', name: item.name, mime: item.mime, size: item.size, b64: toB64(item.bytes) });
   }
 }
 
@@ -2374,10 +2517,13 @@ $('form-compose').addEventListener('submit', async (e) => {
   const text = $('input-message').value.trim();
   const staged = pendingAttachment;
   if ((!text && !staged) || !activeConn) return;
-  const isChannelOpen = Boolean(activeConn.channel && activeConn.session && !activeConn.gone && activeConn.channel.readyState === 'open');
-  const canQueue = Boolean(!isChannelOpen && text && !staged && (activeConn.calling || activeConn.idle || (activeConn.peerAway && !activeConn.explicitBye)));
-  if (!isChannelOpen && !canQueue) {
+  const canQueue = !chatIsOpen();
+  if (!canCompose()) {
     toast(t('chat.peerGoneSend'));
+    return;
+  }
+  if (canQueue && staged && !outboxHasRoomFor(staged.prep.bytes)) {
+    toast(t('chat.queueFull', { mb: OUTBOX_MAX_FILE_BYTES / 1024 / 1024 }), 6000);
     return;
   }
   // M-5: svuota PRIMA dell'await per evitare doppi invii o perdita del testo seguente
@@ -2387,52 +2533,22 @@ $('form-compose').addEventListener('submit', async (e) => {
   if (text) {
     try { $('input-message').focus({ preventScroll: true }); } catch {}
   }
+  if (staged) clearPendingAttachment();
   if (canQueue) {
-    const ttl = chatTtlSec;
-    const msgId = toHex(crypto.getRandomValues(new Uint8Array(8)));
-    const fp = activeConn.peerFingerprint;
-    const disk = !ttl && isHistoryEnabled() && isSavedContactFp(fp);
-    setOutbox(fp, [...(pendingOutbox.get(fp) || []), { id: msgId, text, ttl, ts: Date.now(), disk }]);
-    addChatMsg(text, true, { id: msgId, ttlSec: ttl, status: 'queued' });
-    touchContact(fp);
-    if (activeConn.idle) {
-      const saved = callableContact(fp);
-      if (saved) startCall(saved, { inChat: true });   // scrivere è il gesto che avvisa il contatto
-    } else if (!activeConn.calling) {
-      const known = loadContacts().find((c) => c.fingerprint === fp);
-      if (known) wakeContactBestEffort(known);
-    }
+    const parts = [];
+    if (staged) parts.push({ t: 'f', ...staged.prep, size: staged.prep.bytes.length });
+    if (text) parts.push({ text });
+    queueOutgoing(parts);
     return;
-  }
-  if (staged) {
-    pendingAttachment = null; // mantieni previewUrl solo per cleanup successivo se serve
-    if ($('pending-attach')) $('pending-attach').hidden = true;
-    if ($('pending-attach-thumb')) { $('pending-attach-thumb').hidden = true; $('pending-attach-thumb').src = ''; }
-    if ($('pending-attach-audio')) {
-      try { $('pending-attach-audio').pause(); } catch {}
-      $('pending-attach-audio').hidden = true;
-      $('pending-attach-audio').removeAttribute('src');
-    }
-    if ($('pending-attach-name')) $('pending-attach-name').textContent = '';
-    if ($('pending-attach-size')) $('pending-attach-size').textContent = '';
-    if (staged.previewUrl) { try { URL.revokeObjectURL(staged.previewUrl); } catch {} }
   }
 
   const ttl = chatTtlSec;
   if (staged) {
+    const { prep } = staged;
+    const peerFp = activeConn.peerFingerprint;
     try {
-      const prep = staged.prep;
       const fileId = toHex(crypto.getRandomValues(new Uint8Array(8)));
-      const chunks = activeConn.channel.isWssOnly
-        ? chunkBytes(prep.bytes, 8 * 1024)
-        : chunkBytes(prep.bytes);
-      await sendEncryptedPayload(JSON.stringify({
-        k: 'file-start', id: fileId, name: prep.name, mime: prep.mime, total: prep.bytes.length, count: chunks.length,
-      }));
-      for (let i = 0; i < chunks.length; i++) {
-        await sendEncryptedPayload(JSON.stringify({ k: 'file-chunk', id: fileId, i, d: toB64(chunks[i]) }));
-      }
-      await sendEncryptedPayload(JSON.stringify({ k: 'file-end', id: fileId, ttl }));
+      await sendFileFrames({ ...prep, id: fileId, ttl });
       addFileMsg(prep, true, { id: fileId, ttlSec: ttl, status: 'sent' });
       if (!ttl && prep.bytes.length <= MAX_HISTORY_FILE_BYTES) {
         persistChatEntry(activeConn.peerFingerprint, {
@@ -2441,6 +2557,7 @@ $('form-compose').addEventListener('submit', async (e) => {
         });
       }
     } catch (err) {
+      if (canCompose(peerFp) && !pendingAttachment) stagePreparedAttachment(prep);   // caduta la linea: resta pronto
       toast(t('chat.fileFailed', { err: errMsg(err) }), 5000);
     }
   }
@@ -2463,7 +2580,7 @@ $('form-compose').addEventListener('submit', async (e) => {
 
 $('btn-attach').addEventListener('click', (e) => {
   e.stopPropagation();
-  if (!activeConn?.channel || activeConn.gone || activeConn.channel.readyState !== 'open') return;
+  if (!canCompose()) return;
   const menu = $('attach-menu');
   if (menu) menu.hidden = !menu.hidden;
 });
@@ -2482,9 +2599,11 @@ $('btn-voice-stop').addEventListener('click', () => { stopVoiceRecording(false);
 async function handleSelectedFileInput(inputEl) {
   const file = inputEl.files?.[0];
   inputEl.value = '';
-  if (!file || !activeConn?.session) return;
+  if (!file || !canCompose()) return;
+  const peerFp = activeConn.peerFingerprint;
   try {
     const prep = await prepareOutboundFile(file);
+    if (!canCompose(peerFp)) return;
     stagePreparedAttachment(prep);
     $('input-message').focus({ preventScroll: true });
   } catch (err) {
@@ -2604,6 +2723,7 @@ async function handleDecryptedMessage(pt, channel) {
     }
     if (msg.k === 'ack' && typeof msg.id === 'string' && /^[a-f0-9]{16}$/i.test(msg.id)) {
       setMsgStatus(msg.id.toLowerCase(), 'delivered');
+      ackWaiters.get(msg.id.toLowerCase())?.();
       return;
     }
     if (msg.k === 'm' && typeof msg.text === 'string') {
@@ -2713,6 +2833,11 @@ async function handleDecryptedMessage(pt, channel) {
       const fileId = hasValidId
         ? msg.id.toLowerCase()
         : toHex(crypto.getRandomValues(new Uint8Array(8)));
+      // già ricevuto: la conferma si era persa e il contatto lo ha rimandato
+      if (hasValidId && $('chat-log').querySelector(`[data-msg-id="${fileId}"][data-msg-out="0"]`)) {
+        sendEncryptedPayload(JSON.stringify({ k: 'ack', id: fileId })).catch(() => {});
+        return;
+      }
       addFileMsg({ name: rec.name, mime: rec.mime, bytes }, false, { id: fileId, ttlSec: ttl });
       if (hasValidId) {
         sendEncryptedPayload(JSON.stringify({ k: 'ack', id: fileId })).catch(() => {});
@@ -3619,12 +3744,14 @@ function idleConn(contact, { fromList = false } = {}) {
 /** Riporta la chat aperta allo stato "non collegato" senza toccare i messaggi a video. */
 function resetChatToIdle(contact) {
   const fromList = Boolean(activeConn?.fromList);
+  const canCall = Boolean(contact.ecdhPub);
+  const staged = canCall && activeConn?.peerFingerprint === contact.fingerprint ? pendingAttachment?.prep : null;
   teardownConnection();
   activeConn = idleConn(contact, { fromList });
-  const canCall = Boolean(contact.ecdhPub);
+  if (staged) stagePreparedAttachment(staged);   // scelto ma non ancora inviato: resta pronto
   $('input-message').disabled = !canCall;
   $('btn-send').disabled = !canCall;
-  $('btn-attach').disabled = true;
+  $('btn-attach').disabled = !canCall;
   $('btn-voice-call').disabled = !canCall;
   refreshChatHeaderStatus();
   refreshChatOffer();
@@ -3669,11 +3796,12 @@ function openContactChat(contact) {
     $('chat-log').scrollTop = $('chat-log').scrollHeight;
   }).catch(() => { historySlot.remove(); });
 
-  const opened = activeConn;
-  outboxReady.then(() => {
-    if (activeConn !== opened) return;
+  const seq = ++chatOpenSeq;
+  outboxReady.then(async () => {
+    await Promise.all((pendingOutbox.get(fp) || []).map((item) => loadItemBytes(fp, item)));
+    if (seq !== chatOpenSeq || activeConn?.peerFingerprint !== fp) return;
     for (const item of pendingOutbox.get(fp) || []) {
-      addChatMsg(item.text, true, { id: item.id, ttlSec: item.ttl, ts: item.ts, status: 'queued' });
+      if (!$('chat-log').querySelector(`[data-msg-id="${item.id}"]`)) renderOutboxItem(item, 'queued');
     }
     refreshChatOffer();
   });
@@ -3739,7 +3867,6 @@ async function startCall(contact, { inChat = false, autoVoiceCall = false } = {}
 
   if (inChat) {
     activeConn = { ...activeConn, idle: false, calling: true };
-    $('btn-attach').disabled = true;
     $('btn-voice-call').disabled = true;
     setConnStatus('warn', t('call.callingBgPrep'));
     addSystemMsg(t('call.callingBgSys', { alias: contact.alias }));

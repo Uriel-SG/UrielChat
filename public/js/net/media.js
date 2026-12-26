@@ -7,6 +7,7 @@ export const CHUNK_BYTES = 24 * 1024; // sta comodamente sotto limite SCTP + pad
 /** Se è un'immagine, ridisegna su canvas per rimuovere al 100% i metadati EXIF/GPS. */
 export async function prepareOutboundFile(file) {
   if (!file) throw new Error('nessun file selezionato');
+  if (!file.size) throw new Error('file vuoto');
   if (file.type?.startsWith('image/') && typeof document !== 'undefined' && typeof createImageBitmap === 'function') {
     const bmp = await createImageBitmap(file);
     const maxSide = 1920;

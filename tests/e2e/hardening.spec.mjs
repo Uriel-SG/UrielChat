@@ -240,8 +240,12 @@ test('indietro di sistema con un codice in attesa: chiede conferma e non chiude 
   await b.page.click('#btn-accept-invite');
   await b.page.waitForFunction(() => document.querySelector('#host-code-text').value.startsWith('UC3A.'), { timeout: 15000 });
   const answer = await b.page.locator('#host-code-text').inputValue();
-  await a.page.fill('#input-answer', answer);
-  await a.page.click('#btn-complete-answer');
+  // la risposta arriva anche da sola: se la chat si è già aperta il pulsante non c'è più
+  await a.page.evaluate((code) => {
+    if (!document.getElementById('screen-host').classList.contains('active')) return;
+    document.getElementById('input-answer').value = code;
+    document.getElementById('btn-complete-answer').click();
+  }, answer);
   for (const dev of [a.page, b.page]) {
     await expect(dev.locator('#screen-chat')).toHaveClass(/active/, { timeout: 30000 });
   }

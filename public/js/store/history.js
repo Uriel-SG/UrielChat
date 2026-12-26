@@ -102,18 +102,76 @@ async function writeEntriesUnlocked(fp, entries, store = 'history') {
   await dbPut(store, { iv: b64Encode(iv), ct: b64Encode(new Uint8Array(ct)) }, fp);
 }
 
-/* Messaggi scritti e non ancora consegnati: stessa chiave della cronologia. */
+/*
+ * Messaggi e allegati non ancora consegnati: stessa chiave della cronologia.
+ * L'elenco è un solo record; ogni file ha il suo ("<fp>:<id>"), così scrivere un
+ * messaggio non costringe a ricifrare tutti gli allegati in attesa.
+ */
+
+const isOutboxItem = (it) => Boolean(it) && typeof it.id === 'string' && (
+  typeof it.text === 'string'
+  || (it.t === 'f' && typeof it.name === 'string' && Number.isInteger(it.size))
+  || (it.t === 'l' && Number.isFinite(it.lat) && Number.isFinite(it.lon)));
+
+function outboxRecord(it) {
+  const { id, ts } = it;
+  if (it.t === 'f') return { id, ts, t: 'f', name: it.name, mime: it.mime, size: it.size };
+  if (it.t === 'l') return { id, ts, t: 'l', lat: it.lat, lon: it.lon, acc: it.acc ?? null };
+  return { id, ts, text: it.text };
+}
+
+const outboxFileKey = (fp, id) => fp + ':' + id;
 
 export async function loadOutbox(fp) {
   if (!fp) return [];
   const list = await queueContactOp('outbox:' + fp, () => readEntriesUnlocked(fp, 'outbox'));
-  return list.filter((it) => it && typeof it.id === 'string' && typeof it.text === 'string');
+  return list.filter(isOutboxItem);
 }
 
+/** Contenuto di un file in attesa, o null se non è (più) leggibile. */
+export async function loadOutboxFile(fp, id) {
+  if (!fp || !id) return null;
+  return queueContactOp('outbox:' + fp, async () => {
+    const rec = await dbGet('outbox', outboxFileKey(fp, id));
+    const key = rec?.iv && rec?.ct ? await getHistoryKey(false) : null;
+    if (!key) return null;
+    try {
+      return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.iv }, key, rec.ct));
+    } catch {
+      return null;
+    }
+  });
+}
+
+/**
+ * Allinea il disco all'elenco in attesa (i file nuovi arrivano con `bytes`).
+ * @returns {Promise<string[]>} id dei file che non è stato possibile salvare
+ */
 export async function saveOutbox(fp, items) {
-  if (!fp || !Array.isArray(items)) return;
-  const snapshot = items.map(({ id, text, ts }) => ({ id, text, ts }));
-  await queueContactOp('outbox:' + fp, () => writeEntriesUnlocked(fp, snapshot, 'outbox'));
+  if (!fp || !Array.isArray(items)) return [];
+  const wanted = items.slice(-MAX_ENTRIES_PER_CONTACT).map((it) => ({ rec: outboxRecord(it), bytes: it.bytes }));
+  return queueContactOp('outbox:' + fp, async () => {
+    const stored = new Set((await readEntriesUnlocked(fp, 'outbox')).filter((it) => it?.t === 'f').map((it) => it.id));
+    const failed = [];
+    for (const { rec, bytes } of wanted) {
+      if (rec.t !== 'f' || stored.has(rec.id)) continue;
+      try {
+        if (!bytes) throw new Error('contenuto mancante');
+        const key = await getHistoryKey(true);
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes));
+        await dbPut('outbox', { iv, ct }, outboxFileKey(fp, rec.id));
+      } catch {
+        failed.push(rec.id);   // spazio esaurito: il resto si salva comunque
+      }
+    }
+    const list = wanted.map((w) => w.rec).filter((r) => !failed.includes(r.id));
+    await writeEntriesUnlocked(fp, list, 'outbox');
+    for (const id of stored) {
+      if (!list.some((r) => r.id === id)) await dbDelete('outbox', outboxFileKey(fp, id));
+    }
+    return failed;
+  });
 }
 
 export async function hasContactHistory(fp) {

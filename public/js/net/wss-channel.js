@@ -54,6 +54,7 @@ export class WssChannel extends EventTarget {
     this.senderId = toHex(crypto.getRandomValues(new Uint8Array(4)));
 
     this._seq = 0;
+    this.bufferedAmount = 0;
     this._txChain = Promise.resolve();
     this._seen = new Set();
     this._rxQueue = [];
@@ -202,7 +203,11 @@ export class WssChannel extends EventTarget {
 
   send(payload) {
     if (this.readyState !== 'open') throw new Error('canale WSS non aperto');
-    this._publishFrame({ w: 'm', s: this.senderId, q: ++this._seq, d: String(payload) });
+    const d = String(payload);
+    this._publishFrame({ w: 'm', s: this.senderId, q: ++this._seq, d });
+    // come RTCDataChannel: chi invia un file rallenta invece di accumulare tutto
+    this.bufferedAmount += d.length;
+    this._txChain.then(() => { this.bufferedAmount -= d.length; });
   }
 
   close(notifyPeer = true) {
