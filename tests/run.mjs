@@ -17,6 +17,7 @@ const SUITES = [
   'bus.test.mjs',           // trasporto bus pubblico (broker in-memory)
   'liveness.test.mjs',      // socket half-open: vitalità, riparazione, riconnessione
   'ring.test.mjs',          // squillo dei contatti salvati (trasporto finto)
+  'answer-watch.test.mjs',  // la sveglia di chi risponde non è una chiamata
   'push.test.mjs',          // mini push server: VAPID ES256, anti-SSRF, autorizzazione
   'push-client.test.mjs',   // client push: token di coppia + integrazione col Worker
   'manifest.test.mjs',      // PWA: manifest, icone reali, CSP wss: in due punti

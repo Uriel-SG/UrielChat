@@ -12,7 +12,7 @@
  * indesiderabili aggiornamenti (cache "avvelenata" durante lo sviluppo).
  */
 
-const CACHE = 'urielchat-v75'; // bump = la vecchia cache viene eliminata
+const CACHE = 'urielchat-v76'; // bump = la vecchia cache viene eliminata
 const APP_SHELL = [
   './',
   './index.html',
@@ -41,6 +41,7 @@ const APP_SHELL = [
   './js/net/rendezvous-flow.js',
   './js/net/wss-channel.js',
   './js/net/ring.js',
+  './js/net/answer-watch.js',
   './js/net/push.js',
   './js/net/media.js',
   './js/net/transport/index.js',
@@ -133,16 +134,46 @@ self.addEventListener('fetch', (event) => {
  * tocca → l'app si apre → lì parte il collegamento (il chiamante insiste per
  * diversi minuti, quindi c'è tempo).
  */
-self.addEventListener('push', (event) => {
-  event.waitUntil(self.registration.showNotification('UrielChat', {
-    body: 'Qualcuno ti sta chiamando. Tocca per aprire l\'app.',
+const PAGE_ACK_MS = 1200;       // una pagina sospesa non risponde: non la si aspetta
+const PAGE_VERDICT_MS = 14000;  // poco più dell'attesa della pagina (answer-watch.js)
+
+// Safari/iOS revoca l'iscrizione se un push non mostra nulla: lì si avvisa sempre
+const MUST_NOTIFY = /AppleWebKit/.test(self.navigator.userAgent) && !/Chrome|Chromium/.test(self.navigator.userAgent);
+
+const openPages = () => self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+
+/** Chiede a una pagina se il push è di chi risponde a una SUA chiamata. */
+function askPage(client) {
+  return new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    let timer = setTimeout(() => resolve(null), PAGE_ACK_MS);
+    port1.onmessage = ({ data }) => {
+      clearTimeout(timer);
+      if (data?.wait) timer = setTimeout(() => resolve(null), PAGE_VERDICT_MS);
+      else resolve(data?.answer === true ? data : null);
+    };
+    client.postMessage({ k: 'push-query' }, [port2]);
+  });
+}
+
+async function onPush() {
+  let answer = null;
+  try {
+    answer = (await Promise.all((await openPages()).map(askPage))).find(Boolean) || null;
+    // sono nella chat e il contatto che ho chiamato si sta collegando: niente da annunciare
+    if (answer && !MUST_NOTIFY && (await openPages()).some((c) => c.visibilityState === 'visible')) return;
+  } catch { /* nel dubbio si avvisa */ }
+  await self.registration.showNotification('UrielChat', {
+    body: answer?.body || 'Qualcuno ti sta chiamando. Tocca per aprire l\'app.',
     tag: 'urielchat-push',
     renotify: true,
     icon: './icons/icon-192.png',
     badge: './icons/icon-192.png',
     data: { url: './' },
-  }));
-});
+  });
+}
+
+self.addEventListener('push', (event) => { event.waitUntil(onPush()); });
 
 /* ---------- notifiche ---------- */
 

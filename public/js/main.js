@@ -24,6 +24,7 @@ import { sealEnvelope, openEnvelope } from './net/envelope.js';
 import { createRendezvousTransport } from './net/transport/index.js';
 import { reachContact } from './net/rendezvous-flow.js';
 import { RingListener } from './net/ring.js';
+import { AnswerWatch } from './net/answer-watch.js';
 import {
   enablePush, disablePush, unregisterContactPush, registerCapability, revokeCapability,
   pushBase, probePush, wakeContact, pushSupported, loadPushConfig, savePushConfig,
@@ -240,6 +241,7 @@ let inviteReturnTransport = null; // canale effimero di ritorno risposta E2E (1-
 let inviteReturnTimers = [];
 let sessionHistoryBuf = [];    // buffer RAM della chat corrente: salvato su disco solo se si salva il contatto
 let swReg = null;
+const answerWatch = new AnswerWatch();   // chi risponde a una mia chiamata non "mi sta chiamando"
 let installEvent = null;       // prompt di installazione PWA (Chromium)
 let waitCountdown = null;      // conto alla rovescia dell attesa in corso
 let flowSeq = 0;               // tentativo di collegamento corrente: i vecchi non toccano lo stato
@@ -1240,6 +1242,7 @@ function finishConnection(ready) {
 
   if (callTransport) { callTransport.close(); callTransport = null; }
   callKick = null;
+  answerWatch.connected(peerFingerprint);
   stopWaitCountdown();
   hideCallBanner();
   stopAllCameras();
@@ -3750,6 +3753,7 @@ async function startCall(contact, { inChat = false, autoVoiceCall = false } = {}
 
   const transport = createEffectiveRendezvousTransport();
   callTransport = transport;
+  answerWatch.start(contact.fingerprint);
 
   try {
     if (!inChat) setStatus($('call-status'), t('call.connecting'));
@@ -3803,7 +3807,7 @@ async function startCall(contact, { inChat = false, autoVoiceCall = false } = {}
     }
   } finally {
     try { transport.close(); } catch { /* già chiuso */ }
-    if (callTransport === transport) { callKick = null; callTransport = null; }
+    if (callTransport === transport) { callKick = null; callTransport = null; answerWatch.stop(); }
   }
 }
 
@@ -3941,6 +3945,7 @@ async function startRinging() {
     transport,
     identity,
     onCall: (contact) => {
+      if (callTransport) answerWatch.ring(contact.fingerprint);
       if (callTransport) return;
       if (activeConn?.channel && !activeConn.gone && activeConn.channel.readyState === 'open') return;
       if ((ringIgnoredUntil.get(contact.fingerprint) || 0) > Date.now()) return;
@@ -4615,6 +4620,19 @@ onLangChange(() => {
   if ($('menu-ttl')) $('menu-ttl').textContent = t('chat.ttlMenu', { val: chatTtlSec ? chatTtlSec + 's' : 'Off' });
   refreshChatHeaderStatus();
   refreshChatOffer();
+});
+
+/**
+ * Il service worker chiede: questo push è di chi sta rispondendo a me?
+ * Se sto chiamando si chiede tempo ("wait"), altrimenti si risponde subito no.
+ */
+navigator.serviceWorker?.addEventListener?.('message', async (e) => {
+  const port = e.ports?.[0];
+  if (e.data?.k !== 'push-query' || !port) return;
+  // chiamata annullata nel frattempo: il collegamento non è più atteso
+  if (!answerWatch.active || (answerWatch.calling && !callTransport)) { port.postMessage({ answer: false }); return; }
+  port.postMessage({ wait: true });
+  port.postMessage({ answer: await answerWatch.isAnswer(), body: t('ring.answeringBody') });
 });
 
 /* ---------- avvio ---------- */

@@ -468,6 +468,7 @@ const DICT = {
     'ring.answer': 'Answer',
     'ring.ignore': 'Ignore',
     'ring.notifyBody': 'Calling you: tap to answer',
+    'ring.answeringBody': 'The contact you called is answering: tap to go back to the chat.',
     'ring.answerErr': 'Answer failed: {err}',
 
     'back.pendingCancel': 'Connection is waiting for your peer: going back will CANCEL it.\n\nUse Copy or Share to send the code, or switch apps without going back.\n\nCancel connection?',
@@ -932,6 +933,7 @@ const DICT = {
     'ring.answer': 'Rispondi',
     'ring.ignore': 'Ignora',
     'ring.notifyBody': 'Ti sta chiamando: tocca per rispondere',
+    'ring.answeringBody': 'Il contatto che hai chiamato sta rispondendo: tocca per tornare alla chat.',
     'ring.answerErr': 'Risposta fallita: {err}',
 
     'back.pendingCancel': 'Il collegamento è in attesa del contatto: tornando indietro verrà ANNULLATO.\n\nPer mandare il codice usa Copia o Condividi, oppure passa all\'altra app senza tornare indietro.\n\nAnnullare il collegamento?',
