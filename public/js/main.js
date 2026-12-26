@@ -359,6 +359,10 @@ window.addEventListener('unhandledrejection', (e) => {
 
 /* ---------- onboarding ---------- */
 
+/** Si risolve quando l'avvio ha finito di cercare un profilo già salvato. */
+let markIdentityChecked;
+const identityChecked = new Promise((r) => { markIdentityChecked = r; });
+
 $('form-onboarding').addEventListener('submit', async (e) => {
   e.preventDefault();
   let alias;
@@ -369,6 +373,9 @@ $('form-onboarding').addEventListener('submit', async (e) => {
     return;
   }
   try {
+    // creare un'identità sovrascrive quella salvata: prima va cercata
+    await identityChecked;
+    if (identity) return;
     identity = await createIdentity(alias);
     if ((typeof navigator !== 'undefined' && navigator.webdriver) || pendingDeepLinkInvite) {
       await enterHome();
@@ -4210,27 +4217,30 @@ onLangChange(() => {
 
 /* ---------- avvio ---------- */
 
+async function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let swReloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || swReloaded) return;
+    if (activeConn?.session || activeConn?.pending) return;
+    swReloaded = true;
+    location.reload();
+  });
+  try {
+    swReg = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
+    swReg.update().catch(() => {});
+  } catch (err) {
+    console.warn('SW non registrato:', err?.message || String(err));
+  }
+}
+
 (async () => {
   applyI18n();
-  if ('serviceWorker' in navigator) {
-    const hadController = Boolean(navigator.serviceWorker.controller);
-    let swReloaded = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!hadController || swReloaded) return;
-      if (activeConn?.session || activeConn?.pending) return;
-      swReloaded = true;
-      location.reload();
-    });
-    try {
-      swReg = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
-      swReg.update().catch(() => {});
-    } catch (err) {
-      console.warn('SW non registrato:', err?.message || String(err));
-    }
-  }
-
+  // in parallelo: dipende dalla rete e non deve ritardare la lettura del profilo
+  registerServiceWorker();
   refreshModePill();
-  identity = await loadIdentity();
+  try { identity = await loadIdentity(); } finally { markIdentityChecked(); }
   if (identity) {
     if (isLockEnabled()) {
       $('btn-unlock-bio').hidden = !isBiometricEnabled();
