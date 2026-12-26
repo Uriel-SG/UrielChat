@@ -135,6 +135,7 @@ test('app aperta da 5 ore: lo squillo di un contatto arriva ancora', async ({ br
 
   await alice.page.click('#btn-contacts');
   await alice.page.click('.contact-connect');
+  await alice.page.click('#btn-chat-connect');
   await expect(bob.page.locator('#call-banner')).toBeVisible({ timeout: 25000 });
   await expect(bob.page.locator('#call-banner-text')).toContainText('Alice');
   await bob.context.close();
@@ -149,6 +150,7 @@ test('messaggi in coda da entrambi durante l\'upgrade post-quantum: la chat rest
   for (const [d, n] of [[a, 'A'], [b, 'B']]) {
     await d.page.click('#btn-contacts');
     await d.page.click('.contact-connect');
+    await d.page.click('#btn-chat-connect');
     await expect(d.page.locator('#screen-chat')).toHaveClass(/active/);
     for (let i = 0; i < 3; i++) {
       await d.page.fill('#input-message', 'coda-' + n + i);

@@ -18,7 +18,6 @@ async function hostInvite(page) {
   await expect(page.locator('#screen-host')).toHaveClass(/active/);
   await expect(page.locator('#qr-host')).toBeVisible();
   // attendiamo che il QR sia generato e il testo popolato
-  await page.waitForSelector('#host-code-text', { state: 'visible' });
   await expect(page.locator('#host-code-text')).toHaveValue(/^UC3I\./, { timeout: 10000 });
   const invite = await page.locator('#host-code-text').inputValue();
   // UN SOLO codice per direzione: niente frame multipli da inquadrare in sequenza

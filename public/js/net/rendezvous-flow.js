@@ -20,7 +20,7 @@
 import { hostConnection, joinConnection } from './connect.js';
 import { deriveSecretCallRooms, isHostRole } from './rendezvous.js';
 import { sealEnvelope, openEnvelope } from './envelope.js';
-import { makeRing } from './ring.js';
+import { makeRing, isRing } from './ring.js';
 import { INVITE_PREFIX, ANSWER_PREFIX, decodePayload, fingerprintOf, verifyInviteSignature } from './invite.js';
 
 export const RENDEZVOUS_TIMEOUT_MS = 120000;   // 2 minuti
@@ -45,6 +45,42 @@ const CLOCK_SKEW_MS = 30000;
  * va scelto il PIÙ RECENTE, non il primo della lista.
  */
 const SETTLE_MS = 400;
+
+/**
+ * Sceglie il codice della chiamata IN CORSO fra quelli presenti nella stanza.
+ *
+ * Relay, nodo e Nostr conservano i messaggi per minuti: richiamando lo stesso
+ * contatto si ritrova anche l'invito della volta prima, che porta a una
+ * connessione morta. Due regole, entrambe senza confrontare orologi diversi:
+ *  - chi chiama pubblica lo squillo PRIMA dell'invito (e li risigilla in
+ *    quest'ordine), quindi un invito più vecchio del suo ultimo squillo è scaduto;
+ *  - un codice che ha già aperto una chat non può aprirne un'altra.
+ */
+export function createCodePicker({ minTs = 0, used = new Set() } = {}) {
+  let lastRing = 0;
+  let best = null;
+  return {
+    /** Squillo del contatto. true se ha reso superato il codice scelto finora. */
+    ring(ts) {
+      lastRing = Math.max(lastRing, ts);
+      if (!best || best.ts >= lastRing) return false;
+      best = null;
+      return true;
+    },
+    isCurrent: (code, ts) => ts >= Math.max(minTs, lastRing) && !used.has(code),
+    offer(code, ts) {
+      if (this.isCurrent(code, ts) && (!best || ts > best.ts)) best = { code, ts };
+      return Boolean(best);
+    },
+    get best() { return best; },
+  };
+}
+
+const usedCodes = new Set();   // codici che hanno già aperto una chat in questa sessione
+function markUsed(code) {
+  usedCodes.add(code);
+  if (usedCodes.size > 200) usedCodes.delete(usedCodes.values().next().value);
+}
 
 /**
  * Ripubblica le mie buste finché non arriva quella del peer.
@@ -117,17 +153,24 @@ export async function reachContact({
   const expectedPrefix = iamHost ? ANSWER_PREFIX : INVITE_PREFIX;
   const expectedKind = iamHost ? 'A' : 'I';
   const retains = !(Number(transport.republishMs) > 0);
-  let best = null;
+  const picker = createCodePicker({
+    minTs: iamHost && retains ? startedAt - CLOCK_SKEW_MS : 0,
+    used: usedCodes,
+  });
   let settleTimer = null;
   const consider = async (code, ts) => {
-    if (!code.startsWith(expectedPrefix)) return;
-    if (iamHost && retains && ts < startedAt - CLOCK_SKEW_MS) return;
+    if (!iamHost && isRing(code)) {
+      if (picker.ring(ts)) { clearTimeout(settleTimer); settleTimer = null; }
+      return;
+    }
+    if (!code.startsWith(expectedPrefix) || !picker.isCurrent(code, ts)) return;
     const payload = await decodePayload(code);
     if (payload.kind !== expectedKind) return;
     if (await fingerprintOf(payload.pk, payload.ecdhPub) !== contact.fingerprint) return;
     if (!(await verifyInviteSignature(payload))) return;
-    if (!best || ts > best.ts) best = { code, ts };
-    if (!settleTimer) settleTimer = setTimeout(() => settlePeer(best.code), SETTLE_MS);
+    if (picker.offer(code, ts) && !settleTimer) {
+      settleTimer = setTimeout(() => settlePeer(picker.best.code), SETTLE_MS);
+    }
   };
 
   const offs = [];
@@ -194,14 +237,18 @@ export async function reachContact({
       onPc(conn.pc);
       await addEntry(myRoom, () => sealEnvelope(contact.ecdhPub, myRoom, conn.invite, identity));
       const answerCode = await peerCode;
-      return await Promise.race([conn.complete(answerCode), aborted]);
+      const ready = await Promise.race([conn.complete(answerCode), aborted]);
+      markUsed(answerCode);
+      return ready;
     }
     const offerCode = await peerCode;
     const conn = await joinConnection(identity, offerCode, { useStun, iceServers, relayOnly, wssOnly, wssTransportFactory });
     peerConn = conn;
     onPc(conn.pc);
     await addEntry(myRoom, () => sealEnvelope(contact.ecdhPub, myRoom, conn.answerInvite, identity));
-    return await Promise.race([conn.waitReady(), aborted]);
+    const ready = await Promise.race([conn.waitReady(), aborted]);
+    markUsed(offerCode);
+    return ready;
   } catch (err) {
     try { peerConn?.cancel ? peerConn.cancel() : peerConn?.pc?.close?.(); } catch {}
     throw failed || err;

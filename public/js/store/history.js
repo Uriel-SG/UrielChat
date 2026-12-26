@@ -7,6 +7,7 @@ const MAX_ENTRIES_PER_CONTACT = 200;
 const KEY_ID = 'history-key';
 
 let keyPromise = null;
+let keyCreation = null;   // una sola creazione alla volta: due chiavi diverse renderebbero illeggibili i dati
 const writeQueue = new Map();
 
 function b64Encode(bytes) {
@@ -48,10 +49,20 @@ async function getHistoryKey(create = false) {
   let key = await keyPromise;
   if (key) return key;
   if (!create) return null;
-  key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-  await dbPut('identity', key, KEY_ID);
-  keyPromise = Promise.resolve(key);
-  return key;
+  if (!keyCreation) {
+    keyCreation = (async () => {
+      const fresh = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+      await dbPut('identity', fresh, KEY_ID);
+      keyPromise = Promise.resolve(fresh);
+      return fresh;
+    })().finally(() => { keyCreation = null; });
+  }
+  return keyCreation;
+}
+
+/** Dopo un azzeramento del DB la chiave in memoria non esiste più su disco. */
+export function forgetHistoryKey() {
+  keyPromise = null;
 }
 
 function queueContactOp(fp, fn) {
@@ -63,9 +74,9 @@ function queueContactOp(fp, fn) {
   });
 }
 
-async function readEntriesUnlocked(fp) {
+async function readEntriesUnlocked(fp, store = 'history') {
   if (!fp) return [];
-  const rec = await dbGet('history', fp);
+  const rec = await dbGet(store, fp);
   if (!rec || !rec.iv || !rec.ct) return [];
   const key = await getHistoryKey(false);
   if (!key) return [];
@@ -78,17 +89,31 @@ async function readEntriesUnlocked(fp) {
   }
 }
 
-async function writeEntriesUnlocked(fp, entries) {
+async function writeEntriesUnlocked(fp, entries, store = 'history') {
   if (!fp) return;
   if (!entries.length) {
-    await dbDelete('history', fp);
+    await dbDelete(store, fp);
     return;
   }
   const key = await getHistoryKey(true);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const payload = enc.encode(JSON.stringify(entries.slice(-MAX_ENTRIES_PER_CONTACT)));
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, payload);
-  await dbPut('history', { iv: b64Encode(iv), ct: b64Encode(new Uint8Array(ct)) }, fp);
+  await dbPut(store, { iv: b64Encode(iv), ct: b64Encode(new Uint8Array(ct)) }, fp);
+}
+
+/* Messaggi scritti e non ancora consegnati: stessa chiave della cronologia. */
+
+export async function loadOutbox(fp) {
+  if (!fp) return [];
+  const list = await queueContactOp('outbox:' + fp, () => readEntriesUnlocked(fp, 'outbox'));
+  return list.filter((it) => it && typeof it.id === 'string' && typeof it.text === 'string');
+}
+
+export async function saveOutbox(fp, items) {
+  if (!fp || !Array.isArray(items)) return;
+  const snapshot = items.map(({ id, text, ts }) => ({ id, text, ts }));
+  await queueContactOp('outbox:' + fp, () => writeEntriesUnlocked(fp, snapshot, 'outbox'));
 }
 
 export async function hasContactHistory(fp) {

@@ -6,7 +6,7 @@ import { test, expect } from './fixtures.mjs';
  *  - la scelta STUN sopravvive al ricaricamento;
  *  - tornando indietro da "Unisciti" la fotocamera si spegne;
  *  - se il contatto chiude la chat, l'altro non resta in una chat "morta":
- *    non può più scrivere e riceve di nuovo gli squilli.
+ *    può scrivere (parte un nuovo avviso) e riceve di nuovo gli squilli.
  */
 
 const RELAY_URL = 'https://localhost:8443/relay';
@@ -131,7 +131,8 @@ test('il contatto chiude la chat: niente chat "morta", e lo squillo successivo a
   await saveContactAndReload(bob.page, 'Alice9', idAlice.fingerprint, idAlice.ecdhPub);
 
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati")');
+  await alice.page.click('.contact-connect');
+  await alice.page.click('#btn-chat-connect');
   await expect(bob.page.locator('#call-banner')).toBeVisible({ timeout: 60000 });
   await bob.page.click('#btn-ring-answer');
   for (const dev of [alice.page, bob.page]) {
@@ -142,11 +143,15 @@ test('il contatto chiude la chat: niente chat "morta", e lo squillo successivo a
   // SOLO Alice esce: Bob resta nella chat
   await alice.page.click('#btn-chat-back');
   await expect(bob.page.locator('#chat-log')).toContainText('si è disconnesso', { timeout: 20000 });
-  await expect(bob.page.locator('#input-message')).toBeDisabled();
+  // contatto salvato: la chat resta scrivibile, e scrivere lo avviserebbe di nuovo
+  await expect(bob.page.locator('#input-message')).toBeEnabled();
+  await expect(bob.page.locator('#chat-peer-status')).toContainText('non collegato');
+  await expect(bob.page.locator('#btn-chat-connect')).toBeVisible();
 
-  // Alice richiama: Bob, ancora sulla chat chiusa, deve vedere lo squillo
+  // Alice richiama: Bob, ancora su quella chat, deve vedere lo squillo
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati")');
+  await alice.page.click('.contact-connect');
+  await alice.page.click('#btn-chat-connect');
   await expect(bob.page.locator('#call-banner')).toBeVisible({ timeout: 60000 });
   await expect(bob.page.locator('#call-banner-text')).toContainText('Alice9');
 

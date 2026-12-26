@@ -172,13 +172,17 @@
       </div>
       <div class="home-actions">
         <button id="btn-host" class="action-card">
-          <span class="action-icon">▣</span>
-          <span class="action-title" data-i18n="home.hostTitle">Host a chat</span>
+          <span class="action-icon only-classic">▣</span>
+          <span class="action-icon only-chat"><svg class="uc-ico uc-ico-lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg></span>
+          <span class="action-title only-classic" data-i18n="home.hostTitle">Host a chat</span>
+          <span class="action-title only-chat" data-i18n="home.inviteTitle">Invite someone</span>
           <span class="action-desc" data-i18n="home.hostDesc">Show QR code to your contact</span>
         </button>
         <button id="btn-join" class="action-card">
-          <span class="action-icon">⎋</span>
-          <span class="action-title" data-i18n="home.joinTitle">Join a chat</span>
+          <span class="action-icon only-classic">⎋</span>
+          <span class="action-icon only-chat"><svg class="uc-ico uc-ico-lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></svg></span>
+          <span class="action-title only-classic" data-i18n="home.joinTitle">Join a chat</span>
+          <span class="action-title only-chat" data-i18n="home.acceptTitle">I got an invite</span>
           <span class="action-desc" data-i18n="home.joinDesc">Scan your contact's QR code</span>
         </button>
         <button id="btn-contacts" class="action-card">
@@ -196,6 +200,29 @@
           <span class="action-title" data-i18n="home.importTitle">Import backup</span>
           <span class="action-desc" data-i18n="home.importDesc">Restore profile, contacts and chats</span>
         </button>
+      </div>
+      <div id="home-chats" class="home-chats" hidden>
+        <h2 id="home-chats-title" class="home-chats-title"></h2>
+        <div id="home-chats-toolbar" class="contacts-toolbar" hidden>
+          <div class="search-field">
+            <svg class="uc-ico search-field-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="input-home-search" type="search" class="search-input"
+                   placeholder="Search contacts…" data-i18n-placeholder="contacts.searchPh"
+                   spellcheck="false" autocomplete="off" />
+          </div>
+          <select id="select-home-sort" class="contacts-sort-select" aria-label="Sort contacts" data-i18n-aria="contacts.sortAria">
+            <option value="last" data-i18n="contacts.sortLast">Last contact</option>
+            <option value="recent" data-i18n="contacts.sortRecent">Pairing date</option>
+            <option value="frequent" data-i18n="contacts.sortFrequent">Most frequent</option>
+            <option value="alpha" data-i18n="contacts.sortAlpha">Alphabetical (A–Z)</option>
+          </select>
+        </div>
+        <div id="home-chats-empty" class="home-chats-empty" hidden>
+          <strong data-i18n="home.emptyTitle">No contacts yet</strong>
+          <p data-i18n="home.emptyDesc">Invite someone: once saved, you will find them here and reach them with a tap.</p>
+        </div>
+        <p id="home-chats-no-match" class="trust-faint" hidden data-i18n="contacts.noMatch">No contacts match your search.</p>
+        <ul id="home-chats-list" class="home-chats-list"></ul>
       </div>
     </div>
     <nav class="home-nav-bar" aria-label="Info">
@@ -224,6 +251,7 @@
         </div>
         <select id="select-contacts-sort" class="contacts-sort-select" aria-label="Sort contacts" data-i18n-aria="contacts.sortAria">
           <option value="recent" data-i18n="contacts.sortRecent">Pairing date</option>
+          <option value="last" data-i18n="contacts.sortLast">Last contact</option>
           <option value="frequent" data-i18n="contacts.sortFrequent">Most frequent</option>
           <option value="alpha" data-i18n="contacts.sortAlpha">Alphabetical (A–Z)</option>
         </select>
@@ -277,20 +305,23 @@
         <p class="explain" id="host-step-text" data-i18n="host.step1Text">Send this code to your contact (QR, Copy or Share) and paste their answer below. Valid for 20 minutes.</p>
       </div>
       <div class="qr-frame">
-        <canvas id="qr-host" width="200" height="200" aria-label="Invite QR code"></canvas>
+        <button id="btn-qr-zoom" type="button" class="qr-zoom-btn" aria-label="Enlarge QR code" data-i18n-aria="host.qrZoom">
+          <canvas id="qr-host" width="200" height="200" aria-label="Invite QR code"></canvas>
+          <span class="qr-zoom-hint" data-i18n="host.qrZoom">Tap to enlarge</span>
+        </button>
         <div id="qr-loading" class="qr-loading" hidden>
           <span class="uc-spinner" aria-hidden="true"></span>
           <span id="qr-loading-text" data-i18n="host.prep">Generating secure code…</span>
         </div>
       </div>
-      <div class="host-actions">
+      <div id="host-actions" class="host-actions">
         <button id="btn-copy-link" class="btn btn-primary" data-i18n="host.copyLink">Copy link</button>
         <button id="btn-share-invite" class="btn btn-ghost" data-i18n="host.shareLink">Share link…</button>
-        <button id="btn-copy-invite" class="btn btn-ghost" data-i18n="host.copyCode">Copy code</button>
       </div>
-      <details class="host-code-details" open>
+      <details id="host-text-details" class="host-code-details">
         <summary data-i18n="host.codeSummary">Text code (paste if QR scanner fails)</summary>
         <textarea id="host-code-text" class="paste-area" rows="3" readonly spellcheck="false" autocomplete="off"></textarea>
+        <button id="btn-copy-invite" class="btn btn-ghost btn-block" data-i18n="host.copyCode">Copy code</button>
       </details>
       <div class="status-row">
         <span id="host-spinner" class="uc-spinner uc-spinner-sm" hidden aria-hidden="true"></span>
@@ -389,6 +420,12 @@
     <audio id="remote-call-audio" autoplay playsinline hidden></audio>
     <main id="chat-log" class="chat-log" aria-live="polite"></main>
     <div id="chat-warn" class="chat-warn" hidden></div>
+    <div id="chat-offer" class="chat-offer" hidden>
+      <span id="chat-offer-text" class="chat-offer-text"></span>
+      <button id="btn-chat-connect" type="button" class="btn btn-primary" data-i18n="chat.offerConnect" hidden>Connect</button>
+      <button id="btn-chat-save-no" type="button" class="btn btn-ghost" data-i18n="chat.offerSaveNo" hidden>Not now</button>
+      <button id="btn-chat-save" type="button" class="btn btn-primary" data-i18n="chat.offerSaveYes" hidden>Save</button>
+    </div>
     <input id="input-file" type="file" hidden />
     <input id="input-photo" type="file" accept="image/*" hidden />
     <div id="pending-attach" class="pending-attach" hidden>
@@ -471,6 +508,14 @@
         <p id="settings-fingerprint" class="mono-small"></p>
         <p id="settings-ecdh" class="mono-small" title="Public exchange key: used by contacts to call you without QR" data-i18n-title="settings.ecdhTitle"></p>
         <p id="settings-integrity" class="mono-small"></p>
+      </div>
+      <div class="settings-group">
+        <h2 data-i18n="settings.homeH">Main page</h2>
+        <select id="select-home-view" class="settings-select" aria-label="Main page view" data-i18n-aria="settings.homeH">
+          <option value="classic" data-i18n="settings.homeClassic">Classic</option>
+          <option value="chat" data-i18n="settings.homeChat">Chat</option>
+        </select>
+        <p class="explain-small" data-i18n="settings.homeDesc">Classic: the main actions, with contacts on their own page. Chat: your contacts straight on the main page, visible to anyone looking at your unlocked screen.</p>
       </div>
       <div class="settings-group">
         <h2 data-i18n="settings.securityH">Security</h2>
@@ -625,6 +670,19 @@
     </span>
   </div>
   <input id="input-backup-file" type="file" accept=".urielbackup,.json,application/json,application/octet-stream" hidden />
+  <div id="contact-sheet" class="sheet" role="dialog" aria-modal="true" hidden>
+    <div class="contact-sheet-head">
+      <strong id="contact-sheet-name"></strong>
+      <span id="contact-sheet-fp" class="identity-line"></span>
+    </div>
+    <button id="contact-sheet-clear" type="button" data-i18n="contacts.clearChat">Clear conversation</button>
+    <button id="contact-sheet-remove" type="button" class="danger" data-i18n="contacts.delete">Delete contact</button>
+    <button id="contact-sheet-cancel" type="button" data-i18n="menu.cancel">Cancel</button>
+  </div>
+  <div id="qr-zoom" class="qr-zoom" role="dialog" aria-modal="true" aria-label="QR" hidden>
+    <canvas id="qr-zoom-canvas" width="200" height="200"></canvas>
+    <p data-i18n="host.qrZoomClose">Tap anywhere to close</p>
+  </div>
   <div id="img-lightbox" class="img-lightbox" role="dialog" aria-modal="true" hidden>
     <div class="img-lightbox-bar">
       <a id="btn-lightbox-dl" class="btn btn-primary" download data-i18n="chat.downloadBtn">Download</a>

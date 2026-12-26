@@ -50,7 +50,8 @@ async function saveContactAndCall(page, alias, fingerprint, ecdhPub) {
   }, [alias, fingerprint, ecdhPub]);
   await page.click('#btn-contacts');
   await expect(page.locator('.contact-item .name')).toHaveText(alias);
-  await page.click('.contact-item button:text-is("Collegati")');
+  await page.click('.contact-connect');
+  await page.click('#btn-chat-connect');
   await expect(page.locator('#screen-chat')).toHaveClass(/active/);
 }
 
@@ -110,7 +111,7 @@ test('due contatti salvati si collegano senza QR e si scambiano un messaggio', a
   await bob.context.close();
 });
 
-test('contatto senza chiave di scambio: "Collegati" è disattivato (serve un QR una volta)', async ({ page }) => {
+test('contatto senza chiave di scambio: "Apri chat" è disattivato (serve un QR una volta)', async ({ page }) => {
   await page.fill('#input-alias', 'Solo');
   await page.click('button:has-text("Crea identità sicura")');
   await page.evaluate(() => {
@@ -118,7 +119,7 @@ test('contatto senza chiave di scambio: "Collegati" è disattivato (serve un QR 
       [{ alias: 'Vecchio', fingerprint: 'ab'.repeat(32), pk: null, ecdhPub: null, savedAt: Date.now() }]));
   });
   await page.click('#btn-contacts');
-  await expect(page.locator('.contact-item button:text-is("Collegati")')).toBeDisabled();
+  await expect(page.locator('.contact-item button:text-is("Apri chat")')).toBeDisabled();
   await expect(page.locator('.contact-item .contact-history-btn')).toBeDisabled();
   await expect(page.locator('#screen-call')).not.toHaveClass(/active/);
 });
@@ -135,7 +136,8 @@ test('identità non corrispondente: la chat non si apre', async ({ page }) => {
       [{ alias: 'Impostore', fingerprint: fp, pk: null, ecdhPub: ek, savedAt: Date.now() }]));
   }, ['cd'.repeat(32), id.ecdhPub]);
   await page.click('#btn-contacts');
-  await page.click('.contact-item button:text-is("Collegati")');
+  await page.click('.contact-connect');
+  await page.click('#btn-chat-connect');
   await expect(page.locator('#screen-chat')).toHaveClass(/active/);
   // nessuno risponde: mai una connessione cifrata aperta
   await expect(page.locator('#chat-log')).not.toContainText('Chat cifrata end-to-end', { timeout: 5000 });

@@ -7,7 +7,7 @@ test('host genera UN SOLO QR visibile e il codice testuale UC3I.', async ({ page
   await page.click('#btn-host');
 
   await expect(page.locator('#qr-host')).toBeVisible();
-  await page.waitForSelector('#host-code-text', { state: 'visible' });
+  await expect(page.locator('#host-code-text')).toBeHidden();   // il codice sta nel riquadro richiudibile
   await expect(page.locator('#host-status')).not.toHaveText(/Errore/);
   await expect(page.locator('#host-code-text')).toHaveValue(/^UC3I\./, { timeout: 10000 });
 

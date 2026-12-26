@@ -34,6 +34,7 @@ import {
   HISTORY_KEY, MAX_HISTORY_FILE_BYTES, isHistoryEnabled, setHistoryEnabled,
   hasContactHistory, loadContactHistory, appendHistoryEntry,
   deleteHistoryEntry, clearContactHistory, replaceContactHistory,
+  loadOutbox, saveOutbox, forgetHistoryKey,
 } from './store/history.js';
 import {
   validateBackupPassword, encryptBackupPayload, decryptBackupPayload,
@@ -46,7 +47,7 @@ import {
 } from './store/vault.js';
 import { confirmModal, promptModal, infoModal } from './ui/modal.js';
 import { computeAppIntegrity } from './ui/integrity.js';
-import { t, setLang, applyI18n, onLangChange } from './ui/i18n.js';
+import { t, getLang, setLang, applyI18n, onLangChange } from './ui/i18n.js';
 
 // Frame-busting difensivo nel caso l'host non applichi X-Frame-Options / frame-ancestors
 if (window.top !== window.self) {
@@ -123,6 +124,9 @@ if (window.visualViewport) {
 $('input-message')?.addEventListener('blur', () => { setTimeout(syncChatViewport, 60); });
 
 function showScreen(id) {
+  closeContactSheet();
+  closeQrZoom();
+  if (id === 'screen-home') renderHome();
   if (document.activeElement && document.activeElement !== document.body) {
     try { document.activeElement.blur?.(); } catch {}
   }
@@ -166,6 +170,7 @@ function syncBackGuard(id) {
 /** Azione "indietro" della schermata attiva. false = siamo alla radice. */
 async function handleSystemBack() {
   if (!$('menu-sheet').hidden) { closeMenu(); return true; }
+  if (!$('qr-zoom').hidden) { closeQrZoom(); return true; }
   const active = document.querySelector('.screen.active');
   if (!active || ROOT_SCREENS.has(active.id)) return false;
   if (active.id === 'screen-chat') {
@@ -253,6 +258,7 @@ const TOR_MODE_KEY = 'urielchat-tor-mode-v1';
 const AUTO_LOCK_KEY = 'urielchat-autolock-v1';
 const RINGTONE_KEY = 'urielchat-ringtone-v1';
 const CONTACTS_SORT_KEY = 'urielchat-contacts-sort-v1';
+const HOME_VIEW_KEY = 'urielchat-home-view-v1';   // 'classic' | 'chat'; assente = mai scelto
 const ICE_KEY = 'urielchat-ice-v1';
 const TRANSPORT_KEY = 'urielchat-transport-v1';
 const DEFAULT_PUSH_URL = 'https://wake.urielsec.com';
@@ -487,10 +493,11 @@ async function enterHome() {
   $('home-alias').textContent = identity.alias;
   $('home-identity').textContent = t('home.fpLabel', { fp: formatFingerprint(identity.fingerprint) });
   contactsCache = await loadVaultContacts();
+  hydrateOutbox();
   showScreen('screen-home');
   startRinging().catch(() => { /* niente rete: le chiamate QR funzionano comunque */ });
   if (consumePendingDeepLinkInvite()) return;
-  maybePromptFirstNotifications();
+  if (!maybePromptFirstNotifications()) maybeAskHomeView();
 }
 
 let pendingDeepLinkInvite = null;
@@ -554,13 +561,13 @@ window.addEventListener('hashchange', () => {
 });
 
 function maybePromptFirstNotifications() {
-  if (typeof navigator !== 'undefined' && navigator.webdriver) return;
-  if (!('Notification' in window) || Notification.permission !== 'default') return;
+  if (typeof navigator !== 'undefined' && navigator.webdriver) return false;
+  if (!('Notification' in window) || Notification.permission !== 'default') return false;
   const ASKED_KEY = 'urielchat_notif_asked_v1';
   try {
-    if (localStorage.getItem(ASKED_KEY)) return;
+    if (localStorage.getItem(ASKED_KEY)) return false;
     localStorage.setItem(ASKED_KEY, '1');
-  } catch { return; }
+  } catch { return false; }
   setTimeout(async () => {
     if ($('screen-home')?.classList.contains('active') !== true) return;
     if (Notification.permission !== 'default') return;
@@ -575,6 +582,7 @@ function maybePromptFirstNotifications() {
       if (perm === 'granted') toast(t('notif.firstEnabled'), 6000);
     } catch { /* negato */ }
   }, 450);
+  return true;
 }
 
 /* ---------- modalità QR: host ---------- */
@@ -591,6 +599,30 @@ $('btn-host-refresh').addEventListener('click', () => {
   if ($('btn-host-refresh').disabled) return;
   $('btn-host').click();
 });
+/** Con il menu di condivisione del telefono la via principale è quella, altrimenti la copia. */
+if (navigator.share) {
+  $('host-actions').classList.add('can-share');
+  $('btn-share-invite').className = 'btn btn-primary';
+  $('btn-copy-link').className = 'btn btn-ghost';
+}
+function setShareLabel(key) {
+  $('btn-share-invite').dataset.i18n = key;
+  $('btn-share-invite').textContent = t(key);
+}
+
+function closeQrZoom() { $('qr-zoom').hidden = true; }
+$('btn-qr-zoom').addEventListener('click', () => {
+  if (!$('qr-loading').hidden || !$('host-code-text').value) return;
+  const src = $('qr-host');
+  const big = $('qr-zoom-canvas');
+  big.width = src.width;
+  big.height = src.height;
+  big.getContext('2d').drawImage(src, 0, 0);
+  $('qr-zoom').hidden = false;
+});
+$('qr-zoom').addEventListener('click', closeQrZoom);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeQrZoom(); });
+
 function setHostSpinner(on) {
   if ($('host-spinner')) $('host-spinner').hidden = !on;
 }
@@ -661,6 +693,8 @@ $('btn-host').addEventListener('click', async () => {
   $('host-step-title').textContent = t('host.step1');
   $('host-step-text').textContent = t('host.step1Text');
   $('host-code-text').value = '';
+  $('host-text-details').open = false;
+  setShareLabel('host.shareLink');
   try {
     const torOn = useTorMode();
     const iceServers = torOn ? null : await resolveIceServers();
@@ -1115,6 +1149,8 @@ async function acceptInvite(inviteText) {
     $('host-step-text').textContent = t('join.sendRespText');
     $('host-answer').hidden = true;
     $('host-code-text').value = conn.answerInvite;
+    $('host-text-details').open = true;   // senza rete la risposta va passata a mano
+    setShareLabel('host.share');
     drawQr($('qr-host'), conn.answerInvite);
     showWaitCountdown('host-status', 20 * 60 * 1000, t('join.waitPaste'));
     watchIce(conn.pc, () => Boolean(activeConn?.session));
@@ -1194,6 +1230,8 @@ function finishConnection(ready) {
   activeConn = {
     ...(activeConn || {}),
     pending: null,
+    idle: false,
+    fromList: false,
     calling: false,
     gone: false,
     pc: ready.pc !== undefined ? ready.pc : (activeConn?.pc ?? null),
@@ -1285,10 +1323,9 @@ function finishConnection(ready) {
     addSystemMsg(t('chat.newSys'));
   }
 
-  safetyNumber(identity.fingerprint, peerFingerprint).then((sn) => {
-    $('safety-number').textContent = sn;
-  });
+  showSafetyNumber(peerFingerprint);
   refreshVerifyState();
+  refreshChatOffer();
   if (session.isInitiator) startPqHandshake(session).catch(() => {});
   shareMyWakeCapability(peerFingerprint).catch(() => {});
   if (shouldAutoVoice && !channel?.isWssOnly && isWebRtcAvailable()) {
@@ -1298,6 +1335,13 @@ function finishConnection(ready) {
       }
     }, 250);
   }
+}
+
+function showSafetyNumber(peerFingerprint) {
+  $('safety-number').textContent = '';
+  safetyNumber(identity.fingerprint, peerFingerprint).then((sn) => {
+    if (activeConn?.peerFingerprint === peerFingerprint) $('safety-number').textContent = sn;
+  });
 }
 
 async function startPqHandshake(session) {
@@ -1368,7 +1412,17 @@ function onPeerGone(channel) {
   endVoiceCall(false);
   closeAttachMenu();
   clearPendingAttachment();
+  touchContact(activeConn.peerFingerprint);
   const canQueueWhileAway = Boolean(activeConn.peerAway && !activeConn.explicitBye);
+  const saved = callableContact(activeConn.peerFingerprint);
+  if (saved) {
+    // contatto salvato: la chat resta aperta e scrivere lo richiama
+    addSystemMsg(t(canQueueWhileAway ? 'chat.peerAwayFrozen' : 'chat.peerGoneWrite'));
+    try { channel.close(); } catch { /* già chiuso */ }
+    resetChatToIdle(saved);
+    restartRinging();
+    return;
+  }
   if (canQueueWhileAway) {
     setConnStatus('warn', t('chat.peerAway'));
     addSystemMsg(t('chat.peerAwayFrozen'));
@@ -1417,7 +1471,11 @@ function setConnStatus(kind, text) {
 }
 
 function refreshChatHeaderStatus() {
-  if (!activeConn) return;
+  if (!activeConn || activeConn.calling) return;
+  if (activeConn.idle) {
+    setConnStatus('off', t('chat.idleStatus'));
+    return;
+  }
   if (activeConn.gone) {
     if (activeConn.peerAway && !activeConn.explicitBye) setConnStatus('warn', t('chat.peerAway'));
     else setConnStatus('off', t('chat.disconnectedStatus'));
@@ -1505,6 +1563,10 @@ function attachMessageDelete(div, { id = null, outgoing = false, fp = null, hist
     }
     if (id && targetFp && isSavedContactFp(targetFp)) {
       deleteHistoryEntry(targetFp, id).catch(() => {});
+    }
+    if (id && outgoing && pendingOutbox.has(targetFp)) {
+      setOutbox(targetFp, pendingOutbox.get(targetFp).filter((it) => it.id !== id));
+      refreshChatOffer();
     }
     if (canSyncRemote && activeConn.channel.readyState === 'open') {
       sendEncryptedPayload(JSON.stringify({ k: 'del', id })).catch(() => {});
@@ -1889,10 +1951,38 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('img-lightbox') && !$('img-lightbox').hidden) closeImageLightbox();
 });
 
-// Coda locale asincrona per messaggi scritti mentre il peer è in background
+// Messaggi scritti mentre il contatto non è collegato: partono al prossimo
+// collegamento. Sopravvivono alla chiusura dell'app (cifrati su disco), tranne
+// quelli effimeri o scritti con la cronologia spenta, che restano solo in RAM.
 const pendingOutbox = new Map();
+let outboxReady = Promise.resolve();
+
+function setOutbox(fp, items) {
+  if (!fp) return;
+  if (items.length) pendingOutbox.set(fp, items);
+  else pendingOutbox.delete(fp);
+  saveOutbox(fp, items.filter((it) => it.disk)).catch(() => { /* resta in RAM */ });
+}
+
+/** Rilegge da disco i messaggi rimasti in attesa dall'ultima apertura. */
+function hydrateOutbox() {
+  const fps = loadContacts().map((c) => c.fingerprint);
+  outboxReady = (async () => {
+    for (const fp of fps) {
+      const saved = await loadOutbox(fp).catch(() => []);
+      const ram = pendingOutbox.get(fp) || [];
+      const missing = saved.filter((it) => !ram.some((x) => x.id === it.id));
+      if (missing.length) {
+        pendingOutbox.set(fp, [...missing.map((it) => ({ ...it, ttl: 0, disk: true })), ...ram]);
+      }
+    }
+    if ($('screen-home').classList.contains('active')) renderHome();
+  })();
+  return outboxReady;
+}
 
 async function flushPendingOutbox(peerFp) {
+  await outboxReady;
   if (!peerFp || !activeConn?.channel || !activeConn?.session || activeConn.gone || activeConn.channel.readyState !== 'open') return;
   const q = pendingOutbox.get(peerFp);
   if (!q || !q.length) return;
@@ -1907,9 +1997,13 @@ async function flushPendingOutbox(peerFp) {
       if (!item.ttl) {
         persistChatEntry(peerFp, { id: item.id, t: 'm', out: true, ts: item.ts || Date.now(), text: item.text });
       }
+      if (item.disk) {
+        const left = [...q.slice(i + 1), ...(pendingOutbox.get(peerFp) || [])];
+        saveOutbox(peerFp, left.filter((it) => it.disk)).catch(() => {});
+      }
     } catch {
-      const rest = [...q.slice(i), ...(pendingOutbox.get(peerFp) || [])];
-      pendingOutbox.set(peerFp, rest);
+      setOutbox(peerFp, [...q.slice(i), ...(pendingOutbox.get(peerFp) || [])]);
+      refreshChatOffer();
       break;
     }
   }
@@ -2202,7 +2296,10 @@ async function acceptIncomingVoiceCall() {
   }
 }
 
-$('btn-voice-call').addEventListener('click', startVoiceCall);
+$('btn-voice-call').addEventListener('click', () => {
+  if (activeConn?.idle) callContactByVoice(callableContact(activeConn.peerFingerprint), { inChat: true });
+  else startVoiceCall();
+});
 $('btn-vcall-accept').addEventListener('click', acceptIncomingVoiceCall);
 $('btn-vcall-reject').addEventListener('click', () => {
   stopVcallRingtone();
@@ -2275,7 +2372,7 @@ $('form-compose').addEventListener('submit', async (e) => {
   const staged = pendingAttachment;
   if ((!text && !staged) || !activeConn) return;
   const isChannelOpen = Boolean(activeConn.channel && activeConn.session && !activeConn.gone && activeConn.channel.readyState === 'open');
-  const canQueue = Boolean(!isChannelOpen && text && !staged && (activeConn.calling || (activeConn.peerAway && !activeConn.explicitBye)));
+  const canQueue = Boolean(!isChannelOpen && text && !staged && (activeConn.calling || activeConn.idle || (activeConn.peerAway && !activeConn.explicitBye)));
   if (!isChannelOpen && !canQueue) {
     toast(t('chat.peerGoneSend'));
     return;
@@ -2291,11 +2388,14 @@ $('form-compose').addEventListener('submit', async (e) => {
     const ttl = chatTtlSec;
     const msgId = toHex(crypto.getRandomValues(new Uint8Array(8)));
     const fp = activeConn.peerFingerprint;
-    const q = pendingOutbox.get(fp) || [];
-    q.push({ id: msgId, text, ttl, ts: Date.now() });
-    pendingOutbox.set(fp, q);
+    const disk = !ttl && isHistoryEnabled() && isSavedContactFp(fp);
+    setOutbox(fp, [...(pendingOutbox.get(fp) || []), { id: msgId, text, ttl, ts: Date.now(), disk }]);
     addChatMsg(text, true, { id: msgId, ttlSec: ttl, status: 'queued' });
-    if (!activeConn.calling) {
+    touchContact(fp);
+    if (activeConn.idle) {
+      const saved = callableContact(fp);
+      if (saved) startCall(saved, { inChat: true });   // scrivere è il gesto che avvisa il contatto
+    } else if (!activeConn.calling) {
       const known = loadContacts().find((c) => c.fingerprint === fp);
       if (known) wakeContactBestEffort(known);
     }
@@ -2510,6 +2610,11 @@ async function handleDecryptedMessage(pt, channel) {
       const msgId = hasValidId
         ? msg.id.toLowerCase()
         : toHex(crypto.getRandomValues(new Uint8Array(8)));
+      // già ricevuto: chi lo ha inviato non ha fatto in tempo a segnarlo
+      if (hasValidId && $('chat-log').querySelector(`[data-msg-id="${msgId}"][data-msg-out="0"]`)) {
+        sendEncryptedPayload(JSON.stringify({ k: 'ack', id: msgId })).catch(() => {});
+        return;
+      }
       addChatMsg(msg.text, false, { id: msgId, ttlSec: ttl });
       if (hasValidId) {
         sendEncryptedPayload(JSON.stringify({ k: 'ack', id: msgId })).catch(() => {});
@@ -2661,7 +2766,7 @@ function fromB64(s) {
 document.querySelectorAll('.btn-back').forEach((b) => {
   b.addEventListener('click', () => {
     const target = b.dataset.target;
-    if (target === 'screen-chat' && !activeConn?.channel && !activeConn?.calling) {
+    if (target === 'screen-chat' && !activeConn?.channel && !activeConn?.calling && !activeConn?.idle) {
       toast(t('chat.noneActive'));
       return;
     }
@@ -2682,12 +2787,17 @@ async function closeActiveChatAndLeave() {
     callKick = null;
     teardownConnection();
     restartRinging();
-    renderContacts();
-    showScreen('screen-contacts');
+    showContacts();
     if (queuedCount > 0) toast(t('call.bgCancelledQueued', { n: queuedCount }), 5000);
     return;
   }
+  if (activeConn?.idle && activeConn.fromList) {
+    teardownConnection();
+    showContacts();
+    return;
+  }
   if (activeConn?.channel && !activeConn.gone && activeConn.channel.readyState === 'open') {
+    touchContact(activeConn.peerFingerprint);
     try {
       await sendEncryptedPayload(JSON.stringify({ k: 'bye' }));
       await new Promise((r) => setTimeout(r, 30));
@@ -2697,6 +2807,7 @@ async function closeActiveChatAndLeave() {
   teardownConnection();
   restartRinging();
   showScreen('screen-home');
+  maybeAskHomeView();
 }
 
 $('btn-chat-back').addEventListener('click', () => { closeActiveChatAndLeave(); });
@@ -2717,6 +2828,7 @@ $('btn-settings').addEventListener('click', () => {
   if ($('toggle-history')) $('toggle-history').checked = isHistoryEnabled();
   $('toggle-ring').checked = ringEnabled();
   if ($('toggle-ringtone')) $('toggle-ringtone').checked = ringtoneEnabled();
+  $('select-home-view').value = homeView();
   refreshNotifyState();
   refreshPushUI();
   refreshLockUI();
@@ -2795,7 +2907,7 @@ $('btn-verify-confirm').addEventListener('click', () => {
   }
   document.querySelector('.shield').classList.add('verified');
   $('chat-warn').hidden = true;
-  setConnStatus('ok', connLabel());
+  refreshChatHeaderStatus();
   refreshVerifyState();
   showScreen('screen-chat');
 });
@@ -2820,6 +2932,8 @@ $('menu-wipe-chat').addEventListener('click', () => {
   addSystemMsg(t('chat.wiped'));
   if (activeConn?.peerFingerprint && isSavedContactFp(activeConn.peerFingerprint)) {
     clearContactHistory(activeConn.peerFingerprint).catch(() => {});
+    setOutbox(activeConn.peerFingerprint, []);
+    refreshChatOffer();
   }
 });
 
@@ -2887,11 +3001,14 @@ function makeSvgIcon(specs, cls = 'uc-ico uc-ico-md') {
   return svg;
 }
 
+const CONTACT_SORTS = new Set(['last', 'recent', 'frequent', 'alpha']);
+
 function getContactsSort() {
   try {
     const m = localStorage.getItem(CONTACTS_SORT_KEY);
-    return m === 'frequent' || m === 'alpha' ? m : 'recent';
-  } catch { return 'recent'; }
+    if (CONTACT_SORTS.has(m)) return m;
+  } catch { /* storage bloccato */ }
+  return homeView() === 'chat' ? 'last' : 'recent';
 }
 
 function sortContacts(list, mode) {
@@ -2906,7 +3023,8 @@ function sortContacts(list, mode) {
       || a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' }));
     return arr;
   }
-  arr.sort((a, b) => (Number(b.savedAt) || 0) - (Number(a.savedAt) || 0));
+  const stamp = mode === 'last' ? lastContactAt : (c) => Number(c.savedAt) || 0;
+  arr.sort((a, b) => stamp(b) - stamp(a));
   return arr;
 }
 
@@ -2918,6 +3036,34 @@ function bumpContactUsage(fingerprint) {
   c.useCount = (Number(c.useCount) || 0) + 1;
   c.lastUsedAt = Date.now();
   saveContacts(list);
+}
+
+/** Ultimo contatto avuto: serve all'elenco delle chat. */
+function touchContact(fingerprint) {
+  const list = loadContacts();
+  const c = list.find((x) => x.fingerprint === fingerprint);
+  if (!c) return;
+  c.lastUsedAt = Date.now();
+  saveContacts(list);
+}
+
+/** Il contatto salvato con quell'impronta, se può essere richiamato senza QR. */
+function callableContact(fingerprint) {
+  return loadContacts().find((c) => c.fingerprint === fingerprint && c.ecdhPub) || null;
+}
+
+function removeContact(c) {
+  saveContacts(loadContacts().filter((x) => x.fingerprint !== c.fingerprint));
+  clearContactHistory(c.fingerprint).catch(() => {});
+  setOutbox(c.fingerprint, []);
+  unregisterContactPush({ identity, contact: c }).catch(() => {});
+  if (c.wakeCapHash) {
+    const cfg = loadPushConfig();
+    if (cfg.url) revokeCapability({ url: cfg.url, adminSecret: cfg.adminSecret, hash: c.wakeCapHash }).catch(() => {});
+  }
+  syncPush();
+  renderContacts();
+  restartRinging();
 }
 
 function createLogSearch({ btnId, barId, inputId, countId, prevId, nextId, closeId, logId }) {
@@ -3038,7 +3184,175 @@ const historySearch = createLogSearch({
   closeId: 'btn-history-search-close', logId: 'history-log',
 });
 
+/* ---------- pagina principale: visualizzazione Classica o Chat ---------- */
+
+const HOME_SEARCH_FROM = 6;   // con pochi contatti ricerca e ordinamento sono solo ingombro
+
+function homeView() {
+  try { return localStorage.getItem(HOME_VIEW_KEY) === 'chat' ? 'chat' : 'classic'; } catch { return 'classic'; }
+}
+function setHomeView(view) {
+  try { localStorage.setItem(HOME_VIEW_KEY, view === 'chat' ? 'chat' : 'classic'); } catch { /* storage bloccato */ }
+  $('select-home-view').value = homeView();
+  renderHome();
+}
+$('select-home-view').addEventListener('change', () => setHomeView($('select-home-view').value));
+
+let askingHomeView = false;
+
+/** Una volta sola, dal primo contatto salvato in poi: dove vuoi vedere le chat? */
+function maybeAskHomeView() {
+  if (navigator.webdriver || askingHomeView) return;
+  const mustAsk = () => {
+    try { return localStorage.getItem(HOME_VIEW_KEY) === null && loadContacts().length > 0; } catch { return false; }
+  };
+  if (!mustAsk()) return;
+  setTimeout(async () => {
+    if (askingHomeView || !mustAsk() || !$('uc-modal').hidden || !$('screen-home').classList.contains('active')) return;
+    askingHomeView = true;
+    try {
+      const yes = await confirmModal(t('home.askBody'), {
+        title: t('home.askTitle'), okText: t('home.askYes'), cancelText: t('home.askNo'),
+      });
+      // chiusa da altro (blocco, invito in arrivo): non è una risposta
+      if ($('screen-home').classList.contains('active')) setHomeView(yes ? 'chat' : 'classic');
+    } finally { askingHomeView = false; }
+  }, 450);
+}
+
+function lastContactAt(c) { return Number(c.lastUsedAt) || Number(c.savedAt) || 0; }
+
+function formatLastContact(ms) {
+  if (!ms) return '';
+  const loc = getLang() === 'it' ? 'it-IT' : 'en-GB';
+  const d = new Date(ms);
+  const time = d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' });
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  const dayStart = new Date(d);
+  dayStart.setHours(0, 0, 0, 0);
+  const days = Math.round((midnight - dayStart) / 86400000);
+  if (days <= 0) return t('home.today', { time });
+  if (days === 1) return t('home.yesterday', { time });
+  if (days < 7) {
+    const wd = d.toLocaleDateString(loc, { weekday: 'long' });
+    return wd[0].toUpperCase() + wd.slice(1) + ', ' + time;
+  }
+  const sameYear = d.getFullYear() === midnight.getFullYear();
+  return d.toLocaleDateString(loc, { day: 'numeric', month: 'long', ...(sameYear ? {} : { year: 'numeric' }) });
+}
+
+function renderHome() {
+  const chat = homeView() === 'chat';
+  $('screen-home').classList.toggle('view-chat', chat);
+  $('home-chats').hidden = !chat;
+  const ul = $('home-chats-list');
+  ul.textContent = '';
+  if (!chat || !identity) return;
+  const list = loadContacts();
+  const canFilter = list.length >= HOME_SEARCH_FROM;
+  if (!canFilter) $('input-home-search').value = '';
+  const q = $('input-home-search').value.trim().toLowerCase();
+  const shown = sortContacts(q ? list.filter((c) => c.alias.toLowerCase().includes(q)) : list, getContactsSort());
+  $('home-chats-title').textContent = t('contacts.title') + (list.length ? ' (' + list.length + ')' : '');
+  $('home-chats-toolbar').hidden = !canFilter;
+  $('select-home-sort').value = getContactsSort();
+  $('home-chats-empty').hidden = list.length > 0;
+  $('home-chats-no-match').hidden = !list.length || shown.length > 0;
+  for (const c of shown) ul.appendChild(homeChatRow(c));
+}
+
+function homeChatRow(c) {
+  const li = document.createElement('li');
+  li.className = 'chat-row';
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'chat-row-open';
+  const avatar = document.createElement('span');
+  avatar.className = 'chat-row-avatar';
+  avatar.setAttribute('aria-hidden', 'true');
+  avatar.textContent = ([...c.alias][0] || '?').toUpperCase();
+  const info = document.createElement('span');
+  info.className = 'chat-row-info';
+  const name = document.createElement('span');
+  name.className = 'chat-row-name';
+  name.textContent = c.alias;
+  if (c.verified) {
+    const ok = document.createElement('span');
+    ok.className = 'chat-row-verified';
+    ok.textContent = ' ✓';
+    ok.title = t('contacts.verifiedBadge');
+    name.appendChild(ok);
+  }
+  const sub = document.createElement('span');
+  sub.className = 'chat-row-sub';
+  const n = pendingOutbox.get(c.fingerprint)?.length || 0;
+  sub.textContent = (n ? '⏳ ' + n + ' · ' : '') + formatLastContact(lastContactAt(c));
+  if (n) sub.title = t('home.pendingTitle', { n });
+  info.append(name, sub);
+  open.append(avatar, info);
+  open.onclick = () => openContactChat(c);
+
+  const call = document.createElement('button');
+  call.type = 'button';
+  call.className = 'chat-row-btn';
+  call.disabled = !c.ecdhPub;
+  const callLabel = t(c.ecdhPub ? 'contacts.voiceCallTitle' : 'contacts.connectNoKeyTitle');
+  call.title = callLabel;
+  call.setAttribute('aria-label', callLabel + ': ' + c.alias);
+  call.appendChild(makeSvgIcon(HANDSET_SVG));
+  call.onclick = () => callContactByVoice(c);
+
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'chat-row-btn chat-row-more';
+  more.setAttribute('aria-label', t('nav.menu') + ': ' + c.alias);
+  more.textContent = '⋯';
+  more.onclick = () => openContactSheet(c);
+  li.append(open, call, more);
+  return li;
+}
+
+let sheetContact = null;
+function openContactSheet(c) {
+  sheetContact = c;
+  $('contact-sheet-name').textContent = c.alias;
+  $('contact-sheet-fp').textContent = t('home.fpLabel', { fp: formatFingerprint(c.fingerprint) });
+  $('contact-sheet').hidden = false;
+  $('menu-backdrop').hidden = false;
+}
+function closeContactSheet() {
+  if ($('contact-sheet').hidden) return;
+  sheetContact = null;
+  $('contact-sheet').hidden = true;
+  $('menu-backdrop').hidden = true;
+}
+$('contact-sheet-cancel').addEventListener('click', closeContactSheet);
+$('menu-backdrop').addEventListener('click', closeContactSheet);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeContactSheet(); });
+$('contact-sheet-clear').addEventListener('click', async () => {
+  const c = sheetContact;
+  closeContactSheet();
+  if (!c || !(await confirmModal(t('contacts.clearChatConfirm', { alias: c.alias }), { danger: true }))) return;
+  await clearContactHistory(c.fingerprint);
+  setOutbox(c.fingerprint, []);
+  toast(t('history.cleared'));
+  renderContacts();
+});
+$('contact-sheet-remove').addEventListener('click', async () => {
+  const c = sheetContact;
+  closeContactSheet();
+  if (!c || !(await confirmModal(t('contacts.removeConfirm', { alias: c.alias }), { danger: true, okText: t('contacts.remove') }))) return;
+  removeContact(c);
+});
+
+/** Aggiorna entrambi gli elenchi: la pagina Contatti e, se scelta, la Home "Chat". */
 function renderContacts() {
+  renderHome();
+  renderContactsPage();
+}
+
+function renderContactsPage() {
   const seq = ++contactsRenderSeq;
   const list = loadContacts();
   const empty = $('contacts-empty');
@@ -3103,7 +3417,7 @@ function renderContacts() {
     open.textContent = t('contacts.connect');
     open.title = canCall ? t('contacts.connectTitle') : t('contacts.connectNoKeyTitle');
     open.disabled = !canCall;
-    open.onclick = () => startCall(c, { inChat: true });
+    open.onclick = () => openContactChat(c);
     const vcallBtn = document.createElement('button');
     vcallBtn.type = 'button';
     vcallBtn.className = 'btn btn-ghost contact-icon-btn contact-voice-btn';
@@ -3112,13 +3426,7 @@ function renderContacts() {
     vcallBtn.title = voiceLbl;
     vcallBtn.setAttribute('aria-label', voiceLbl);
     vcallBtn.appendChild(makeSvgIcon(HANDSET_SVG));
-    vcallBtn.onclick = () => {
-      if (useTorMode() || !isWebRtcAvailable()) {
-        toast(t('vcall.noTor'), 5000);
-        return;
-      }
-      startCall(c, { autoVoiceCall: true });
-    };
+    vcallBtn.onclick = () => callContactByVoice(c);
     const del = document.createElement('button');
     del.type = 'button';
     del.className = 'btn btn-ghost contact-icon-btn contact-del-btn';
@@ -3127,17 +3435,7 @@ function renderContacts() {
     del.appendChild(makeSvgIcon(TRASH_SVG));
     del.onclick = async () => {
       if (!(await confirmModal(t('contacts.removeConfirm', { alias: c.alias }), { danger: true, okText: t('contacts.remove') }))) return;
-      const l = loadContacts().filter((x) => x.fingerprint !== c.fingerprint);
-      saveContacts(l);
-      clearContactHistory(c.fingerprint).catch(() => {});
-      unregisterContactPush({ identity, contact: c }).catch(() => {});
-      if (c.wakeCapHash) {
-        const cfg = loadPushConfig();
-        if (cfg.url) revokeCapability({ url: cfg.url, adminSecret: cfg.adminSecret, hash: c.wakeCapHash }).catch(() => {});
-      }
-      syncPush();
-      renderContacts();
-      restartRinging();
+      removeContact(c);
     };
     actions.append(open, vcallBtn, del);
     li.append(header, fp, actions);
@@ -3197,7 +3495,7 @@ $('btn-history-clear').addEventListener('click', async () => {
 $('btn-history-call').addEventListener('click', () => {
   const c = activeHistoryContact;
   if (c?.ecdhPub) startCall(c, { inChat: true });
-  else { renderContacts(); showScreen('screen-contacts'); }
+  else showContacts();
 });
 $('btn-contacts').addEventListener('click', () => { renderContacts(); showScreen('screen-contacts'); });
 if ($('input-contacts-search')) {
@@ -3210,13 +3508,13 @@ if ($('btn-contacts-search-clear')) {
     $('input-contacts-search')?.focus();
   });
 }
-if ($('select-contacts-sort')) {
-  $('select-contacts-sort').addEventListener('change', () => {
-    const val = $('select-contacts-sort').value;
-    try { localStorage.setItem(CONTACTS_SORT_KEY, val); } catch {}
+for (const id of ['select-contacts-sort', 'select-home-sort']) {
+  $(id).addEventListener('change', () => {
+    try { localStorage.setItem(CONTACTS_SORT_KEY, $(id).value); } catch {}
     renderContacts();
   });
 }
+$('input-home-search').addEventListener('input', renderHome);
 $('menu-save-contact').addEventListener('click', () => {
   if (!activeConn?.peerAlias) return toast(t('contacts.noneActive'));
   closeMenu();
@@ -3230,6 +3528,7 @@ $('menu-save-contact').addEventListener('click', () => {
     wakeCapHash: activeConn.myWakeCapHash,
   });
   refreshChatContactButton();
+  refreshChatOffer();
   if (fp && isHistoryEnabled() && sessionHistoryBuf.length) {
     const snapshot = sessionHistoryBuf.slice();
     (async () => {
@@ -3287,6 +3586,129 @@ async function probeRelay(raw) {
   }
 }
 
+/* ---------- chat con un contatto salvato, anche non collegato ---------- */
+
+function idleConn(contact, { fromList = false } = {}) {
+  return {
+    idle: true,        // chat aperta ma nessuna connessione né squillo in corso
+    fromList,          // aperta dall'elenco: "indietro" torna lì
+    calling: false,
+    peerFingerprint: contact.fingerprint,
+    peerAlias: contact.alias,
+    peerPubKey: contact.pk || null,
+    peerEcdhPubHex: contact.ecdhPub || null,
+    pc: null,
+    channel: null,
+    session: null,
+  };
+}
+
+/** Riporta la chat aperta allo stato "non collegato" senza toccare i messaggi a video. */
+function resetChatToIdle(contact) {
+  const fromList = Boolean(activeConn?.fromList);
+  teardownConnection();
+  activeConn = idleConn(contact, { fromList });
+  const canCall = Boolean(contact.ecdhPub);
+  $('input-message').disabled = !canCall;
+  $('btn-send').disabled = !canCall;
+  $('btn-attach').disabled = true;
+  $('btn-voice-call').disabled = !canCall;
+  refreshChatHeaderStatus();
+  refreshChatOffer();
+}
+
+/**
+ * Apre la conversazione IN SILENZIO: si rilegge e si può scrivere, ma il
+ * contatto viene avvisato solo quando si invia un messaggio o si chiama.
+ */
+function openContactChat(contact) {
+  if (!contact?.fingerprint) return;
+  if (callTransport) { try { callTransport.close(); } catch { /* già chiuso */ } callTransport = null; }
+  callKick = null;
+  teardownConnection();
+  ++flowSeq;   // un tentativo precedente che si sta chiudendo non deve toccare questa chat
+  const fp = contact.fingerprint;
+  chatTtlSec = 0;
+  $('menu-ttl').textContent = t('chat.ttlMenu', { val: 'Off' });
+  $('input-message').value = '';
+  $('chat-peer-name').textContent = contact.alias;
+  clearLogElements($('chat-log'));
+  $('chat-warn').hidden = true;
+  document.querySelector('.shield')?.classList.add('verified');
+  endVoiceCall(false);
+  activeConn = idleConn(contact, { fromList: true });
+  resetChatToIdle(contact);
+  refreshChatContactButton();
+  showSafetyNumber(fp);
+  refreshVerifyState();
+  showScreen('screen-chat');
+  autoResizeCompose();   // misura l'altezza: serve la schermata già visibile
+
+  const historySlot = document.createElement('div');
+  historySlot.className = 'history-slot';
+  $('chat-log').appendChild(historySlot);
+  loadContactHistory(fp).then((entries) => {
+    if (activeConn?.peerFingerprint !== fp || !historySlot.isConnected) return;
+    if (!entries.length) { historySlot.remove(); return; }
+    for (const entry of entries) {
+      renderHistoryEntry(entry, { container: historySlot, fp, scroll: false });
+    }
+    $('chat-log').scrollTop = $('chat-log').scrollHeight;
+  }).catch(() => { historySlot.remove(); });
+
+  const opened = activeConn;
+  outboxReady.then(() => {
+    if (activeConn !== opened) return;
+    for (const item of pendingOutbox.get(fp) || []) {
+      addChatMsg(item.text, true, { id: item.id, ttlSec: item.ttl, ts: item.ts, status: 'queued' });
+    }
+    refreshChatOffer();
+  });
+}
+
+/** Barra sopra il campo di testo: collegarsi, oppure salvare un contatto nuovo. */
+function refreshChatOffer() {
+  const bar = $('chat-offer');
+  const c = activeConn;
+  const saved = c?.peerFingerprint ? loadContacts().find((x) => x.fingerprint === c.peerFingerprint) : null;
+  const canConnect = Boolean(c?.idle && saved?.ecdhPub);
+  const canSave = Boolean(c?.session && !saved && !c.saveDismissed);
+  bar.hidden = !(c?.idle || canSave);
+  if (bar.hidden) return;
+  $('btn-chat-connect').hidden = !canConnect;
+  $('btn-chat-save').hidden = !canSave;
+  $('btn-chat-save-no').hidden = !canSave;
+  const n = pendingOutbox.get(c.peerFingerprint)?.length || 0;
+  let key = 'chat.offerSave';
+  if (c.idle) key = !canConnect ? 'call.needQr' : n === 1 ? 'chat.offerPendingOne' : n ? 'chat.offerPending' : 'chat.offerIdle';
+  $('chat-offer-text').textContent = t(key, { alias: c.peerAlias, n });
+}
+
+$('btn-chat-connect').addEventListener('click', () => {
+  const saved = callableContact(activeConn?.peerFingerprint);
+  if (saved && activeConn.idle) startCall(saved, { inChat: true });
+});
+$('btn-chat-save').addEventListener('click', () => { $('menu-save-contact').click(); });
+$('btn-chat-save-no').addEventListener('click', () => {
+  if (activeConn) activeConn.saveDismissed = true;
+  refreshChatOffer();
+});
+
+function callContactByVoice(contact, { inChat = false } = {}) {
+  if (!contact) return;
+  if (useTorMode() || !isWebRtcAvailable()) {
+    toast(t('vcall.noTor'), 5000);
+    return;
+  }
+  startCall(contact, { inChat, autoVoiceCall: true });
+}
+
+/** Elenco dei contatti. */
+function showContacts() {
+  renderContacts();
+  showScreen(homeView() === 'chat' ? 'screen-home' : 'screen-contacts');
+}
+
 /* ---------- chiamata di un contatto salvato ---------- */
 
 async function startCall(contact, { inChat = false, autoVoiceCall = false } = {}) {
@@ -3294,54 +3716,21 @@ async function startCall(contact, { inChat = false, autoVoiceCall = false } = {}
     toast(t('call.needQr'), 7000);
     return;
   }
-  teardownConnection();
-  pendingAutoVoiceCallFp = autoVoiceCall ? contact.fingerprint : null;
   hideCallBanner();
+  const alreadyOpen = inChat && activeConn?.idle && activeConn.peerFingerprint === contact.fingerprint;
+  if (inChat && !alreadyOpen) openContactChat(contact);
+  if (!inChat) teardownConnection();
+  pendingAutoVoiceCallFp = autoVoiceCall ? contact.fingerprint : null;
   if (callTransport) { try { callTransport.close(); } catch { /* già chiuso */ } callTransport = null; }
   const attempt = ++flowSeq;
 
   if (inChat) {
-    activeConn = {
-      calling: true,
-      peerFingerprint: contact.fingerprint,
-      peerAlias: contact.alias,
-      peerPubKey: contact.pk || null,
-      peerEcdhPubHex: contact.ecdhPub,
-      pc: null,
-      channel: null,
-      session: null,
-    };
-    $('chat-peer-name').textContent = contact.alias;
-    clearLogElements($('chat-log'));
-    $('chat-warn').hidden = true;
-    document.querySelector('.shield')?.classList.add('verified');
-    refreshChatContactButton();
-    endVoiceCall(false);
-    showScreen('screen-chat');
-    setConnStatus('warn', t('call.callingBgPrep'));
-    $('input-message').disabled = false;
-    $('btn-send').disabled = false;
+    activeConn = { ...activeConn, idle: false, calling: true };
     $('btn-attach').disabled = true;
-    if ($('btn-voice-call')) $('btn-voice-call').disabled = true;
-
-    const historySlot = document.createElement('div');
-    historySlot.className = 'history-slot';
-    $('chat-log').appendChild(historySlot);
-    loadContactHistory(contact.fingerprint).then((entries) => {
-      if (activeConn?.peerFingerprint !== contact.fingerprint || !historySlot.isConnected) return;
-      if (!entries.length) { historySlot.remove(); return; }
-      for (const entry of entries) {
-        renderHistoryEntry(entry, { container: historySlot, fp: contact.fingerprint, scroll: false });
-      }
-      addSystemMsg('— ' + t('history.banner') + ' —', historySlot);
-      $('chat-log').scrollTop = $('chat-log').scrollHeight;
-    }).catch(() => { historySlot.remove(); });
-
+    $('btn-voice-call').disabled = true;
+    setConnStatus('warn', t('call.callingBgPrep'));
     addSystemMsg(t('call.callingBgSys', { alias: contact.alias }));
-    const queued = pendingOutbox.get(contact.fingerprint) || [];
-    for (const item of queued) {
-      addChatMsg(item.text, true, { id: item.id, ttlSec: item.ttl, ts: item.ts, status: 'queued' });
-    }
+    refreshChatOffer();
   } else {
     $('call-peer-name').textContent = contact.alias;
     setStatus($('call-status'), t('call.prep'));
@@ -3389,20 +3778,11 @@ async function startCall(contact, { inChat = false, autoVoiceCall = false } = {}
         ? t('call.stunHint')
         : '';
       if (inChat) {
-        if (activeConn?.calling && activeConn.peerFingerprint === contact.fingerprint) {
-          activeConn.calling = false;
-          activeConn.gone = true;
-          activeConn.pending = null;
-          try { activeConn.pc?.close?.(); } catch {}
-          activeConn.pc = null;
-        }
-        setConnStatus('off', t('chat.disconnectedStatus'));
-        addSystemMsg('✗ ' + msg + hint);
-        $('input-message').disabled = true;
-        $('btn-send').disabled = true;
-        $('btn-attach').disabled = true;
-        if ($('btn-voice-call')) $('btn-voice-call').disabled = true;
-        toast(msg + hint, 8000);
+        // la chat resta aperta: quello che è in attesa partirà al prossimo collegamento
+        const expired = /timeout/i.test(msg);
+        addSystemMsg(expired ? t('call.bgExpired', { alias: contact.alias }) + hint : '✗ ' + msg + hint);
+        if (!expired) toast(msg + hint, 8000);
+        resetChatToIdle(contact);
       } else {
         setStatus($('call-status'), '✗ ' + msg + hint);
         toast(msg + hint, 8000);
@@ -3423,8 +3803,7 @@ function cancelCall() {
   callKick = null;
   teardownConnection();
   setStatus($('call-status'), '');
-  renderContacts();
-  showScreen('screen-contacts');
+  showContacts();
 }
 
 $('btn-call-back').addEventListener('click', cancelCall);
@@ -3580,7 +3959,11 @@ function restartRinging() {
 $('btn-ring-answer').addEventListener('click', () => {
   const contact = pendingRingContact;
   hideCallBanner();
-  if (contact) startCall(contact);
+  if (!contact) return;
+  // se la sua chat è già aperta si risponde lì, senza cambiare schermata
+  const inChat = $('screen-chat').classList.contains('active')
+    && Boolean(activeConn?.idle) && activeConn.peerFingerprint === contact.fingerprint;
+  startCall(contact, { inChat });
 });
 $('btn-ring-ignore').addEventListener('click', () => {
   if (pendingRingContact) ringIgnoredUntil.set(pendingRingContact.fingerprint, Date.now() + IGNORE_MS);
@@ -3653,6 +4036,10 @@ function lockAppNow() {
   historySearch.close();
   clearLogElements($('chat-log'));
   clearLogElements($('history-log'));
+  // i nomi non devono restare nella pagina dietro al blocco
+  $('home-chats-list').textContent = '';
+  $('contacts-list').textContent = '';
+  $('chat-peer-name').textContent = '';
   $('btn-unlock-bio').hidden = !isBiometricEnabled();
   setStatus($('unlock-error'), '');
   showScreen('screen-lock');
@@ -3773,6 +4160,8 @@ $('form-unlock').addEventListener('submit', async (e) => {
   if (res === 'duress') {
     identity = null;
     contactsCache = [];
+    pendingOutbox.clear();
+    forgetHistoryKey();
     showScreen('screen-onboarding');
     toast(t('lock.duress'));
     return;
@@ -4024,6 +4413,7 @@ async function exportEncryptedBackup() {
         autoLockMin: getAutoLockMinutes(),
         ringtone: ringtoneEnabled(),
         contactsSort: getContactsSort(),
+        homeView: homeView(),
         relay: getRelayUrl(),
         transport: getTransportMode(),
         historyEnabled: isHistoryEnabled(),
@@ -4119,9 +4509,10 @@ async function handleBackupImportFile(file) {
         localStorage.setItem(RINGTONE_KEY, data.settings.ringtone ? '1' : '0');
         if ($('toggle-ringtone')) $('toggle-ringtone').checked = data.settings.ringtone;
       }
-      if (data.settings.contactsSort === 'recent' || data.settings.contactsSort === 'frequent' || data.settings.contactsSort === 'alpha') {
+      if (CONTACT_SORTS.has(data.settings.contactsSort)) {
         localStorage.setItem(CONTACTS_SORT_KEY, data.settings.contactsSort);
       }
+      if (data.settings.homeView === 'chat' || data.settings.homeView === 'classic') setHomeView(data.settings.homeView);
       if ($('toggle-stun')) $('toggle-stun').checked = localStorage.getItem(STUN_KEY) !== '0';
       if ($('toggle-relay-only')) $('toggle-relay-only').checked = localStorage.getItem(RELAY_ONLY_KEY) === '1';
       if ($('toggle-tor-mode') && isWebRtcAvailable()) $('toggle-tor-mode').checked = localStorage.getItem(TOR_MODE_KEY) === '1';
@@ -4212,7 +4603,8 @@ onLangChange(() => {
   if (activeHistoryContact) $('history-peer-sub').textContent = t('history.sub');
   refreshVerifyState();
   if ($('menu-ttl')) $('menu-ttl').textContent = t('chat.ttlMenu', { val: chatTtlSec ? chatTtlSec + 's' : 'Off' });
-  if (activeConn?.session && !activeConn.gone) setConnStatus('ok', connLabel());
+  refreshChatHeaderStatus();
+  refreshChatOffer();
 });
 
 /* ---------- avvio ---------- */
@@ -4223,7 +4615,7 @@ async function registerServiceWorker() {
   let swReloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadController || swReloaded) return;
-    if (activeConn?.session || activeConn?.pending) return;
+    if (activeConn) return;   // chat aperta, anche solo in lettura: niente ricaricamenti a sorpresa
     swReloaded = true;
     location.reload();
   });

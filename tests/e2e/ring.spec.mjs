@@ -61,7 +61,8 @@ test('chi riceve vede il banner "ti sta chiamando" e può rispondere', async ({ 
 
   // A chiama; B non tocca nulla e deve ricevere lo squillo
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati")');
+  await alice.page.click('.contact-connect');
+  await alice.page.click('#btn-chat-connect');
   await expect(alice.page.locator('#screen-chat')).toHaveClass(/active/);
 
   await expect(bob.page.locator('#call-banner')).toBeVisible({ timeout: 60000 });
@@ -91,7 +92,8 @@ test('"Ignora" chiude il banner senza aprire nulla', async ({ browser }) => {
   await saveContactAndReload(bob.page, 'Alice2', idAlice.fingerprint, idAlice.ecdhPub);
 
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati")');
+  await alice.page.click('.contact-connect');
+  await alice.page.click('#btn-chat-connect');
 
   await expect(bob.page.locator('#call-banner')).toBeVisible({ timeout: 60000 });
   await bob.page.click('#btn-ring-ignore');
@@ -117,7 +119,8 @@ test('seconda chiamata dopo aver chiuso la chat: lo squillo torna', async ({ bro
 
   // --- primo giro: chiamata, risposta, chat ---
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati")');
+  await alice.page.click('.contact-connect');
+  await alice.page.click('#btn-chat-connect');
   await expect(bob.page.locator('#call-banner')).toBeVisible({ timeout: 60000 });
   await bob.page.click('#btn-ring-answer');
   for (const dev of [alice.page, bob.page]) {
@@ -132,7 +135,8 @@ test('seconda chiamata dopo aver chiuso la chat: lo squillo torna', async ({ bro
 
   // --- secondo giro: la chiamata DEVE arrivare di nuovo ---
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati")');
+  await alice.page.click('.contact-connect');
+  await alice.page.click('#btn-chat-connect');
   await expect(bob.page.locator('#call-banner')).toBeVisible({ timeout: 60000 });
   await expect(bob.page.locator('#call-banner-text')).toContainText('Alice4');
 
@@ -158,7 +162,8 @@ test('senza ascolto attivo non arriva alcuno squillo', async ({ browser }) => {
   await expect(bob.page.locator('#screen-home')).toHaveClass(/active/);
 
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati")');
+  await alice.page.click('.contact-connect');
+  await alice.page.click('#btn-chat-connect');
 
   // nessuno squillo: si dà tempo perché un eventuale falso positivo compaia
   await bob.page.waitForTimeout(8000);
@@ -194,7 +199,8 @@ test('ritorno in primo piano: l\'ascolto viene verificato e lo squillo arriva an
   });
 
   await alice.page.click('#btn-contacts');
-  await alice.page.click('.contact-item button:text-is("Collegati")');
+  await alice.page.click('.contact-connect');
+  await alice.page.click('#btn-chat-connect');
   await expect(bob.page.locator('#call-banner')).toBeVisible({ timeout: 60000 });
   await expect(bob.page.locator('#call-banner-text')).toContainText('Alice5');
 

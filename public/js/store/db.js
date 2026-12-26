@@ -2,7 +2,7 @@
  * UrielChat — IndexedDB minimale.
  *
  * Un solo object store FISICO ('kv'), con namespace logici per dominio
- * (identity, sessioni, cronologia): le chiavi sono "<namespace>:<id>".
+ * (identity, sessioni, cronologia, messaggi in attesa): le chiavi sono "<namespace>:<id>".
  * L'API richiede il nome dello store logico; la mappatura è qui.
  *
  * Auto-guarigione: se una transazione fallisce perché lo store/DB locale è
@@ -15,7 +15,7 @@ const DB_VERSION = 1;
 let dbPromise = null;
 
 /** Tutti gli store logici dell'app (prefix -> oggetti salvati). */
-const NAMESPACES = new Set(['identity', 'session', 'history', 'vault']);
+const NAMESPACES = new Set(['identity', 'session', 'history', 'outbox', 'vault']);
 
 function openDb() {
   if (dbPromise) return dbPromise;

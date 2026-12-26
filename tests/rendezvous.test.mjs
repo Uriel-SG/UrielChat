@@ -6,6 +6,7 @@
  */
 import { strict as assert } from 'node:assert';
 import { deriveRoomId, isHostRole, RendezvousClient } from '../public/js/net/rendezvous.js';
+import { createCodePicker } from '../public/js/net/rendezvous-flow.js';
 
 const worker = (await import('../worker/src/relay.mjs')).default;
 
@@ -44,6 +45,30 @@ await check('deriveRoomId: rifiuta impronte malformate', async () => {
 
 await check('deriveRoomId: rifiuta impronte identiche (stesso dispositivo)', async () => {
   await assert.rejects(() => deriveRoomId(FP_A, FP_A), /identiche/);
+});
+
+await check('richiamata: l\'invito della chiamata precedente viene scartato, in qualunque ordine arrivi', async () => {
+  const old = ['UC3I.vecchio', 1010], cur = ['UC3I.nuovo', 5020];
+  let p = createCodePicker();                       // consegna in ordine: squillo1 invito1 squillo2 invito2
+  p.ring(1000); assert.equal(p.offer(...old), true);
+  assert.equal(p.ring(5000), true); assert.equal(p.best, null);
+  assert.equal(p.offer(...old), false);
+  p.offer(...cur); assert.equal(p.best.code, cur[0]);
+  p = createCodePicker();                           // invito vecchio dopo lo squillo nuovo
+  p.ring(5000); assert.equal(p.offer(...old), false);
+  p.offer(...cur); assert.equal(p.best.code, cur[0]);
+  assert.equal(p.ring(1000), false);                // uno squillo vecchio non cambia nulla
+  assert.equal(p.best.code, cur[0]);
+});
+
+await check('codice già usato o risposta troppo vecchia: scartati; senza squilli vince il più recente', async () => {
+  const p = createCodePicker({ used: new Set(['UC3I.usato']) });
+  assert.equal(p.offer('UC3I.usato', 9000), false);
+  p.offer('UC3I.b', 20); p.offer('UC3I.a', 10);
+  assert.equal(p.best.code, 'UC3I.b');
+  const h = createCodePicker({ minTs: 1000 });
+  assert.equal(h.offer('UC3A.x', 999), false);
+  assert.equal(h.offer('UC3A.x', 1000), true);
 });
 
 await check('isHostRole: asimmetrico e coerente tra i due lati', async () => {
