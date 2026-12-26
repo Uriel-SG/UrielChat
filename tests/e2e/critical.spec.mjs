@@ -34,6 +34,7 @@ async function device(browser, alias, { baseURL, clockAt = null, turn = null } =
   await page.click('#form-onboarding button[type="submit"]');
   await expect(page.locator('#screen-home')).toHaveClass(/active/);
   await page.click('#btn-settings');
+  await page.evaluate(() => { document.getElementById('settings-advanced').open = true; });
   const fingerprint = (await page.textContent('#settings-fingerprint')).trim();
   const ecdhPub = (await page.textContent('#settings-ecdh')).trim();
   await page.fill('#input-relay-url', RELAY_URL);

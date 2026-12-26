@@ -60,6 +60,7 @@ async function openDeviceWithPush(browser) {
 test('la funzione è spenta di default e la spiegazione dice cosa comporta', async ({ browser }) => {
   const dev = await openDeviceWithPush(browser);
   await dev.page.click('#btn-settings');
+  await dev.page.evaluate(() => { document.getElementById('settings-advanced').open = true; });
   await expect(dev.page.locator('#screen-settings')).toHaveClass(/active/);
   await expect(dev.page.locator('#toggle-push')).not.toBeChecked();
   const gruppo = dev.page.locator('#push-state');
@@ -101,6 +102,7 @@ test('attivandola si registra sul server, senza mandare mai il token in chiaro',
   }));
 
   await dev.page.click('#btn-settings');
+  await dev.page.evaluate(() => { document.getElementById('settings-advanced').open = true; });
   await dev.page.fill('#input-push-url', PUSH_URL);
   await dev.page.locator('#input-push-url').dispatchEvent('change');
   await dev.page.fill('#input-push-vapid', VAPID);

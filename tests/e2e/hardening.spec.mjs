@@ -33,6 +33,7 @@ async function openDevice(browser, alias) {
 
 async function readIdentityAndSetRelay(page) {
   await page.click('#btn-settings');
+  await page.evaluate(() => { document.getElementById('settings-advanced').open = true; });
   const fingerprint = (await page.textContent('#settings-fingerprint')).trim();
   const ecdhPub = (await page.textContent('#settings-ecdh')).trim();
   await page.fill('#input-relay-url', RELAY_URL);
@@ -78,11 +79,13 @@ test('wipe: spariscono anche contatti e impostazioni, non solo le chiavi', async
 test('STUN: la scelta resta dopo il ricaricamento', async ({ page }) => {
   await onboard(page, 'Stun');
   await page.click('#btn-settings');
+  await page.evaluate(() => { document.getElementById('settings-advanced').open = true; });
   await expect(page.locator('#toggle-stun')).toBeChecked();
   await page.locator('#toggle-stun').uncheck({ force: true });
   await page.reload({ force: true });
   await expect(page.locator('#screen-home')).toHaveClass(/active/);
   await page.click('#btn-settings');
+  await page.evaluate(() => { document.getElementById('settings-advanced').open = true; });
   await expect(page.locator('#toggle-stun')).not.toBeChecked();
 });
 
@@ -116,6 +119,7 @@ test('indietro da "Unisciti": la fotocamera si spegne', async ({ page }) => {
 test('URL del relay non valido: non viene salvato (niente ripiego silenzioso)', async ({ page }) => {
   await onboard(page, 'Relay');
   await page.click('#btn-settings');
+  await page.evaluate(() => { document.getElementById('settings-advanced').open = true; });
   await page.fill('#input-relay-url', 'http://in-chiaro.example');
   await page.locator('#input-relay-url').dispatchEvent('change');
   await expect(page.locator('#relay-state')).toContainText('✗');

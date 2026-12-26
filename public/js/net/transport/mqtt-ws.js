@@ -216,6 +216,7 @@ export class MqttWsClient {
     this.nextPacketId = 1;
     this.handlers = new Map();     // topic -> Set<fn>
     this.pendingSubs = new Map();  // packetId -> { resolve, reject, timer }
+    this.subAcks = new Map();      // topic -> conferma (SUBACK) ancora attesa
     this.pingTimer = null;
     this.closed = false;
     this.connected = false;
@@ -290,13 +291,21 @@ export class MqttWsClient {
         }, this.subTimeoutMs);
         this.pendingSubs.set(id, { resolve, reject, timer });
       });
+      ack.catch(() => {});
+      this.subAcks.set(key, ack);
+      try { this.socket.send(encodeSubscribe(id, key)); } catch (err) { this.pendingSubs.get(id)?.reject(err); }
+    }
+    // chi si aggiunge a un'iscrizione in corso ne aspetta la stessa conferma
+    const ack = this.subAcks.get(key);
+    if (ack) {
       try {
-        this.socket.send(encodeSubscribe(id, key));
         await ack;
       } catch (err) {
         const set = this.handlers.get(key);
         if (set) { set.delete(cb); if (!set.size) this.handlers.delete(key); }
         throw err;
+      } finally {
+        if (this.subAcks.get(key) === ack) this.subAcks.delete(key);
       }
     }
     return () => this.unsubscribe(key, cb);

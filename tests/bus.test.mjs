@@ -184,5 +184,49 @@ await check('riconnessione: i broker vivi restano utilizzabili durante il guasto
   a.close(); b.close();
 });
 
+await check('un broker che non risponde non rallenta: pronti appena risponde il primo', async () => {
+  const room = '7'.repeat(32);
+  const vivo = new HubBroker(), lento = new HubBroker();
+  const mk = () => new PublicBusTransport({
+    brokers: ['wss://muto.test/mqtt', 'wss://lento.test/mqtt', 'wss://vivo.test/mqtt'],
+    wsFactory: (url) => {
+      if (url.includes('muto')) return { send() {}, close() {} };          // non risponde mai
+      if (url.includes('vivo')) return vivo.connect();
+      const s = lento.connect(); const open = () => s.onopen2?.();
+      Object.defineProperty(s, 'onopen', { set(fn) { s.onopen2 = fn; setTimeout(open, 120); }, get: () => undefined });
+      return s;
+    },
+    connectTimeoutMs: 1500, reconnectDelayMs: 30,
+  });
+  const a = mk(), b = mk(); const got = [];
+  const t0 = Date.now();
+  const off = await b.subscribe(room, (p) => got.push(p));
+  await a.publish(room, 'UCB1.subito');
+  await wait(20);
+  assert.ok(Date.now() - t0 < 110, 'non deve aspettare gli altri broker: ' + (Date.now() - t0) + ' ms');
+  assert.deepEqual(got, ['UCB1.subito']);
+  await wait(200);                    // il broker lento si aggiunge con le sue sottoscrizioni
+  assert.equal(b.aliveClients(), 2);
+  vivo.dropAll();
+  await a.publish(room, 'UCB1.dal-lento');
+  await wait(20);
+  assert.ok(got.includes('UCB1.dal-lento'), 'il broker arrivato dopo deve consegnare');
+  off(); a.close(); b.close();
+});
+
+await check('nessun broker raggiungibile: errore chiaro; chiusura durante l\'attesa: niente blocco', async () => {
+  const mk = (ms) => new PublicBusTransport({ brokers: ['wss://x.test/mqtt'], wsFactory: () => ({ send() {}, close() {} }), connectTimeoutMs: ms });
+  await assert.rejects(() => mk(40).ready(), /nessun broker/);
+  const t = mk(5000); const p = t.ready(); setTimeout(() => t.close(), 20);
+  const t0 = Date.now(); await assert.rejects(() => p, /chiuso/); assert.ok(Date.now() - t0 < 500);
+});
+
+await check('due ascolti insieme sulla stessa stanza aspettano la stessa conferma', async () => {
+  const t = makeTransport(); const o = makeTransport(); const got = [];
+  await Promise.all([t.subscribe('6'.repeat(32), () => got.push(1)), t.subscribe('6'.repeat(32), () => got.push(2))]);
+  await o.publish('6'.repeat(32), 'UCB1.x'); await wait(20);
+  assert.deepEqual(got.sort(), [1, 2]); t.close(); o.close();
+});
+
 console.log(`\n${passed} test passati, ${failed} falliti`);
 process.exit(failed ? 1 : 0);

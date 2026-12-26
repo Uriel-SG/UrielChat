@@ -32,6 +32,7 @@ async function openDevice(browser, alias) {
 /** identità (impronta + chiave di scambio) e configurazione del canale. */
 async function readIdentityAndSetRelay(page) {
   await page.click('#btn-settings');
+  await page.evaluate(() => { document.getElementById('settings-advanced').open = true; });
   const fingerprint = (await page.textContent('#settings-fingerprint')).trim();
   const ecdhPub = (await page.textContent('#settings-ecdh')).trim();
   expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);

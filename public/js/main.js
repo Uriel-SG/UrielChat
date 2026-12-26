@@ -2812,6 +2812,14 @@ async function closeActiveChatAndLeave() {
 
 $('btn-chat-back').addEventListener('click', () => { closeActiveChatAndLeave(); });
 
+/** true se nelle voci avanzate c'è qualcosa di diverso dal predefinito. */
+function hasAdvancedSettings() {
+  const push = loadPushConfig();
+  return !useStun() || useRelayOnly() || useTorMode() || getTransportMode() !== 'mqtt'
+    || Boolean(getRelayUrl() || localStorage.getItem(ICE_KEY) || push.adminSecret)
+    || Boolean(push.url && push.url !== DEFAULT_PUSH_URL);
+}
+
 $('btn-settings').addEventListener('click', () => {
   $('settings-alias').textContent = identity.alias;
   $('settings-fingerprint').textContent = identity.fingerprint;
@@ -2836,6 +2844,8 @@ $('btn-settings').addEventListener('click', () => {
   computeAppIntegrity().then((h) => {
     $('settings-integrity').textContent = h ? t('settings.integrity', { h }) : t('settings.integrityOffline');
   });
+  // chiuse di norma, ma mai nascondere una scelta fatta (es. un relay che non risponde)
+  $('settings-advanced').open = hasAdvancedSettings();
   showScreen('screen-settings');
 });
 

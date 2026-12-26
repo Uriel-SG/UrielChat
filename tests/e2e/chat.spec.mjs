@@ -71,6 +71,7 @@ test('flusso end-to-end: Alice ospita, Bob si unisce, scambiano messaggi', async
   // Modalità manuale locale (STUN off → nessuna rete esterna, verifica copia/incolla UC3A)
   for (const page of [alice, bob]) {
     await page.click('#btn-settings');
+    await page.evaluate(() => { document.getElementById('settings-advanced').open = true; });
     await page.uncheck('#toggle-stun');
     await page.click('#screen-settings .btn-back');
   }
@@ -132,6 +133,7 @@ test('primo contatto con UN solo codice: risposta cifrata automatica senza incol
     await page.goto('/');
     await setupIdentity(page, alias);
     await page.click('#btn-settings');
+    await page.evaluate(() => { document.getElementById('settings-advanced').open = true; });
     await page.fill('#input-relay-url', RELAY_URL);
     await page.locator('#input-relay-url').dispatchEvent('change');
     await expect(page.locator('#relay-state')).toContainText('✓', { timeout: 15000 });

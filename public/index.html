@@ -145,7 +145,7 @@
       <!-- Step 3: Optional Notifications -->
       <div id="wiz-step-notif" class="wiz-step" hidden>
         <h2 class="step-title" data-i18n="wiz.notifTitle">Enable notifications</h2>
-        <p class="explain" data-i18n="wiz.notifSub">Allow notifications to get alerted when a saved contact calls you. For closed-app calls, remember to also enable Wake Worker in Settings (⚙).</p>
+        <p class="explain" data-i18n="wiz.notifSub">Allow notifications to get alerted when a saved contact calls you. For closed-app calls, also turn on "Notify me even when the app is closed" in Settings (⚙).</p>
         <div class="wiz-actions">
           <button id="btn-wiz-notif-enable" type="button" class="btn btn-primary btn-block" data-i18n="notif.firstOk">Enable</button>
           <button id="btn-wiz-notif-skip" type="button" class="btn btn-ghost btn-block" data-i18n="wiz.finish">Go to UrielChat</button>
@@ -506,8 +506,6 @@
         <h2 data-i18n="settings.identityH">Identity</h2>
         <div id="settings-alias" class="settings-alias"></div>
         <p id="settings-fingerprint" class="mono-small"></p>
-        <p id="settings-ecdh" class="mono-small" title="Public exchange key: used by contacts to call you without QR" data-i18n-title="settings.ecdhTitle"></p>
-        <p id="settings-integrity" class="mono-small"></p>
       </div>
       <div class="settings-group">
         <h2 data-i18n="settings.homeH">Main page</h2>
@@ -518,7 +516,61 @@
         <p class="explain-small" data-i18n="settings.homeDesc">Classic: the main actions, with contacts on their own page. Chat: your contacts straight on the main page, visible to anyone looking at your unlocked screen.</p>
       </div>
       <div class="settings-group">
-        <h2 data-i18n="settings.securityH">Security</h2>
+        <h2 data-i18n="settings.notifH">Notifications</h2>
+        <label class="toggle-row">
+          <input id="toggle-ring" type="checkbox" />
+          <span data-i18n="settings.ringToggle">Listen for saved contact calls</span>
+        </label>
+        <p class="explain-small" data-i18n="settings.ringDesc">While the app is open, incoming calls from saved contacts show an Answer banner (no QR needed).</p>
+        <label class="toggle-row">
+          <input id="toggle-ringtone" type="checkbox" checked />
+          <span data-i18n="settings.ringtoneToggle">Voice call ringtone sound</span>
+        </label>
+        <p class="explain-small" data-i18n="settings.ringtoneDesc">Plays an audio ringtone on incoming voice calls. Turn off for vibrate-only mode (useful on Android when phone is muted with media volume up).</p>
+        <button id="btn-notify-permission" class="btn btn-ghost btn-block" data-i18n="settings.notifyBtn">Enable system notifications</button>
+        <p id="notify-state" class="explain-small"></p>
+        <label class="toggle-row">
+          <input id="toggle-push" type="checkbox" />
+          <span data-i18n="settings.pushToggle">Notify me even when the app is closed</span>
+        </label>
+        <p class="explain-small" data-i18n="settings.pushDesc">Disabled by default: calls normally reach you only while the app is open. When enabled, a push server can wake this device: UrielChat's shared one, or your own (under Advanced).</p>
+        <p class="explain-small warn-box" data-i18n="settings.pushWarn">Privacy trade-off: the server sees who wants to wake whom and when (metadata only), never contents — push notifications carry zero payload ("someone is calling"). Off keeps the app 100% serverless.</p>
+        <p id="push-state" class="explain-small"></p>
+      </div>
+      <div class="settings-group">
+        <h2 data-i18n="settings.lockH">Lock and history</h2>
+        <div class="host-actions">
+          <button id="btn-lock-setup" type="button" class="btn btn-ghost" data-i18n="settings.lockSet">Set lock PIN</button>
+          <button id="btn-lock-bio" type="button" class="btn btn-ghost" hidden data-i18n="settings.lockBioEnable">Enable biometrics (WebAuthn)</button>
+          <button id="btn-lock-clear" type="button" class="btn btn-ghost" hidden data-i18n="settings.lockClear">Remove PIN</button>
+        </div>
+        <p id="lock-state" class="explain-small"></p>
+        <div id="autolock-row" class="autolock-row" hidden>
+          <label for="select-autolock" class="explain-small" data-i18n="settings.autoLockLabel">Auto-lock after inactivity</label>
+          <select id="select-autolock" class="settings-select" aria-label="Auto-lock timeout">
+            <option value="0" data-i18n="settings.autoLockOff">Disabled</option>
+            <option value="1" data-i18n="settings.autoLock1">1 minute</option>
+            <option value="5" data-i18n="settings.autoLock5">5 minutes</option>
+            <option value="15" data-i18n="settings.autoLock15">15 minutes</option>
+            <option value="30" data-i18n="settings.autoLock30">30 minutes</option>
+          </select>
+        </div>
+        <label class="toggle-row">
+          <input id="toggle-history" type="checkbox" checked />
+          <span data-i18n="settings.historyToggle">Save local history (saved contacts)</span>
+        </label>
+        <p class="explain-small" data-i18n="settings.historyNote">Chats with saved contacts are stored locally with AES-GCM encryption. Temporary chats and disappearing messages are never saved.</p>
+      </div>
+      <div class="settings-group">
+        <h2 data-i18n="backup.settingsH">Encrypted backup</h2>
+        <p class="explain-small" data-i18n="backup.settingsDesc">Export your profile, contacts, chat history and settings into a password-protected file (.urielbackup). Never uploaded anywhere.</p>
+        <button id="btn-backup-export" type="button" class="btn btn-primary btn-block" data-i18n="backup.exportBtn">Export encrypted backup</button>
+        <button id="btn-backup-import" type="button" class="btn btn-ghost btn-block" data-i18n="backup.importBtn">Import encrypted backup</button>
+      </div>
+      <details id="settings-advanced" class="settings-advanced">
+        <summary><span data-i18n="settings.advancedH">Advanced</span><small data-i18n="settings.advancedSub">Network, personal servers, technical details. The defaults suit almost everyone.</small></summary>
+      <div class="settings-group">
+        <h2 data-i18n="settings.networkH">Network and IP privacy</h2>
         <label class="toggle-row">
           <input id="toggle-stun" type="checkbox" checked />
           <span data-i18n="settings.stunLabel">Allow STUN</span>
@@ -537,27 +589,6 @@
         <p id="tor-mode-auto" class="explain-small warn-box" data-i18n="settings.torModeAuto" hidden></p>
         <input id="input-ice-servers" type="text" placeholder="Optional custom STUN/TURN (e.g. stun:... or JSON)"
                data-i18n-placeholder="settings.icePh" spellcheck="false" autocomplete="off" />
-        <label class="toggle-row">
-          <input id="toggle-history" type="checkbox" checked />
-          <span data-i18n="settings.historyToggle">Save local history (saved contacts)</span>
-        </label>
-        <p class="explain-small" data-i18n="settings.historyNote">Chats with saved contacts are stored locally with AES-GCM encryption. Temporary chats and disappearing messages are never saved.</p>
-        <div class="host-actions">
-          <button id="btn-lock-setup" type="button" class="btn btn-ghost" data-i18n="settings.lockSet">Set lock PIN</button>
-          <button id="btn-lock-bio" type="button" class="btn btn-ghost" hidden data-i18n="settings.lockBioEnable">Enable biometrics (WebAuthn)</button>
-          <button id="btn-lock-clear" type="button" class="btn btn-ghost" hidden data-i18n="settings.lockClear">Remove PIN</button>
-        </div>
-        <p id="lock-state" class="explain-small"></p>
-        <div id="autolock-row" class="autolock-row" hidden>
-          <label for="select-autolock" class="explain-small" data-i18n="settings.autoLockLabel">Auto-lock after inactivity</label>
-          <select id="select-autolock" class="settings-select" aria-label="Auto-lock timeout">
-            <option value="0" data-i18n="settings.autoLockOff">Disabled</option>
-            <option value="1" data-i18n="settings.autoLock1">1 minute</option>
-            <option value="5" data-i18n="settings.autoLock5">5 minutes</option>
-            <option value="15" data-i18n="settings.autoLock15">15 minutes</option>
-            <option value="30" data-i18n="settings.autoLock30">30 minutes</option>
-          </select>
-        </div>
       </div>
       <div class="settings-group">
         <h2 data-i18n="settings.channelH">Rendezvous channel (saved contacts)</h2>
@@ -570,46 +601,24 @@
         <input id="input-relay-url" type="url" placeholder="(empty = bus/nostr) https://your-node.workers.dev"
                data-i18n-placeholder="settings.relayPh" spellcheck="false" autocomplete="off" />
         <p id="relay-state" class="explain-small"></p>
-        <p class="explain-small" data-i18n="settings.channelHint">Normally your peer only rings while the app is open (even in background). To wake a closed app, see the option below.</p>
+        <p class="explain-small" data-i18n="settings.channelHint">Normally your peer only rings while the app is open (even in background). To be reached with the app closed, see "Notifications".</p>
       </div>
       <div class="settings-group">
-        <h2 data-i18n="settings.ringH">Saved contact notifications</h2>
-        <p class="explain-small" data-i18n="settings.ringDesc">While the app is open, incoming calls from saved contacts show an Answer banner (no QR needed).</p>
-        <label class="toggle-row">
-          <input id="toggle-ring" type="checkbox" />
-          <span data-i18n="settings.ringToggle">Listen for saved contact calls</span>
-        </label>
-        <label class="toggle-row">
-          <input id="toggle-ringtone" type="checkbox" checked />
-          <span data-i18n="settings.ringtoneToggle">Voice call ringtone sound</span>
-        </label>
-        <p class="explain-small" data-i18n="settings.ringtoneDesc">Plays an audio ringtone on incoming voice calls. Turn off for vibrate-only mode (useful on Android when phone is muted with media volume up).</p>
-        <button id="btn-notify-permission" class="btn btn-ghost btn-block" data-i18n="settings.notifyBtn">Enable system notifications</button>
-        <p id="notify-state" class="explain-small"></p>
-      </div>
-      <div class="settings-group">
-        <h2 data-i18n="settings.pushH">Closed-app notifications (optional)</h2>
-        <p class="explain-small" data-i18n="settings.pushDesc">Disabled by default. Normally calls ring only while the app is open. When enabled, a push worker you choose below can wake the device even when closed.</p>
-        <p class="explain-small warn-box" data-i18n="settings.pushWarn">Privacy trade-off: the server sees who wants to wake whom and when (metadata only), never contents — push notifications carry zero payload ("someone is calling"). Off keeps the app 100% serverless.</p>
+        <h2 data-i18n="settings.pushServerH">Closed-app notification server</h2>
+        <p class="explain-small" data-i18n="settings.pushDoc">Worker code is included in worker/README-push.md and runs free on Cloudflare. On iPhone/iPad it requires installing the PWA to Home Screen.</p>
         <input id="input-push-url" type="url" placeholder="https://your-push.workers.dev"
                data-i18n-placeholder="settings.pushUrlPh" spellcheck="false" autocomplete="off" />
         <input id="input-push-vapid" type="text" placeholder="VAPID public key (base64url)"
                data-i18n-placeholder="settings.pushVapidPh" spellcheck="false" autocomplete="off" />
         <input id="input-push-admin" type="password" placeholder="Optional Admin Secret (urielchat-node)"
                data-i18n-placeholder="settings.pushAdminPh" spellcheck="false" autocomplete="off" />
-        <p id="push-state" class="explain-small"></p>
-        <label class="toggle-row">
-          <input id="toggle-push" type="checkbox" />
-          <span data-i18n="settings.pushToggle">Wake app even when closed (uses specified server)</span>
-        </label>
-        <p class="explain-small" data-i18n="settings.pushDoc">Worker code is included in worker/README-push.md and runs free on Cloudflare. On iPhone/iPad it requires installing the PWA to Home Screen.</p>
       </div>
       <div class="settings-group">
-        <h2 data-i18n="backup.settingsH">Encrypted backup</h2>
-        <p class="explain-small" data-i18n="backup.settingsDesc">Export your profile, contacts, chat history and settings into a password-protected file (.urielbackup). Never uploaded anywhere.</p>
-        <button id="btn-backup-export" type="button" class="btn btn-primary btn-block" data-i18n="backup.exportBtn">Export encrypted backup</button>
-        <button id="btn-backup-import" type="button" class="btn btn-ghost btn-block" data-i18n="backup.importBtn">Import encrypted backup</button>
+        <h2 data-i18n="settings.techH">Technical details</h2>
+        <p id="settings-ecdh" class="mono-small" title="Public exchange key: used by contacts to call you without QR" data-i18n-title="settings.ecdhTitle"></p>
+        <p id="settings-integrity" class="mono-small"></p>
       </div>
+      </details>
       <div class="settings-group danger-zone">
         <h2 data-i18n="settings.dangerH">Danger zone</h2>
         <button id="btn-wipe" class="btn btn-danger btn-block" data-i18n="settings.wipeBtn">Erase everything from this device</button>

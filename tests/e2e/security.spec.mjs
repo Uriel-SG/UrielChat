@@ -78,6 +78,7 @@ test('nessun messaggio in chiaro finisce sulla rete: il canale porta solo buste'
   await page.fill('#input-alias', 'Sicurezza');
   await page.click('button:has-text("Crea identità sicura")');
   await page.click('#btn-settings');
+  await page.evaluate(() => { document.getElementById('settings-advanced').open = true; });
   await page.fill('#input-relay-url', 'https://localhost:8443/relay');
   await page.locator('#input-relay-url').dispatchEvent('change');
   await page.click('#screen-settings .btn-back');

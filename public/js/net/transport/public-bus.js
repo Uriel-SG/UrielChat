@@ -64,6 +64,7 @@ export class PublicBusTransport {
     this.clients = [];              // { url, client } connessi
     this.desired = new Map();       // topic -> Set<cb> (da ripristinare)
     this.connecting = null;
+    this.waiters = new Set();       // chi aspetta il primo broker pronto
     this.reconnecting = new Set();  // url con un tentativo in corso
     this.closed = false;
     // Su un bus pub/sub un messaggio pubblicato prima che l'altro sia
@@ -85,7 +86,12 @@ export class PublicBusTransport {
     return !this.closed && this.aliveClients() > 0;
   }
 
-  /** Connette a tutti i broker raggiungibili. Almeno uno deve rispondere. */
+  /**
+   * Connette a tutti i broker, ma è pronto appena risponde il PRIMO: aspettarli
+   * tutti significava pagare il timeout intero (8 s) a ogni chiamata quando uno
+   * solo è giù. Gli altri si aggiungono da soli appena pronti, con le loro
+   * sottoscrizioni, e ricevono le buste alla ripubblicazione successiva.
+   */
   async ready() {
     if (this.closed) throw new Error('trasporto chiuso');
     this._pruneDead();     // i socket morti vanno tolti e riconnessi
@@ -93,7 +99,12 @@ export class PublicBusTransport {
       if (!this.connecting) {
         this.connecting = this._connectAll().finally(() => { this.connecting = null; });
       }
-      try { await this.connecting; } catch { /* valutato sotto */ }
+      let wake;
+      const first = new Promise((resolve) => { wake = resolve; });
+      this.waiters.add(wake);
+      try { await Promise.race([first, this.connecting]); } catch { /* valutato sotto */ }
+      this.waiters.delete(wake);
+      if (this.closed) throw new Error('trasporto chiuso');
     }
     if (this.aliveClients() === 0) throw new Error('nessun broker pubblico raggiungibile');
     return this.aliveClients();
@@ -137,6 +148,7 @@ export class PublicBusTransport {
       return false;
     }
     this.clients.push({ url, client });
+    for (const wake of this.waiters) wake();
     return true;
   }
 
@@ -233,20 +245,21 @@ export class PublicBusTransport {
     if (!this.desired.has(topic)) this.desired.set(topic, new Set());
     this.desired.get(topic).add(handler);
 
-    let attive = 0;
+    const forget = () => {
+      const set = this.desired.get(topic);
+      if (set) { set.delete(handler); if (!set.size) this.desired.delete(topic); }
+    };
     try {
       await this.ready();
-      for (const { client } of this.clients) {
-        try { await client.subscribe(topic, handler); attive++; } catch { /* broker caduto */ }
-      }
     } catch (err) {
-      const set = this.desired.get(topic);
-      if (set) { set.delete(handler); if (!set.size) this.desired.delete(topic); }
+      forget();
       throw err;
     }
-    if (!attive) {
-      const set = this.desired.get(topic);
-      if (set) { set.delete(handler); if (!set.size) this.desired.delete(topic); }
+    try {
+      // basta la prima conferma: un broker lento non deve trattenere la chiamata
+      await Promise.any(this.clients.map(({ client }) => client.subscribe(topic, handler)));
+    } catch {
+      forget();
       throw new Error('iscrizione fallita su tutti i broker');
     }
     return () => {
@@ -260,6 +273,7 @@ export class PublicBusTransport {
 
   close() {
     this.closed = true;
+    for (const wake of this.waiters) wake();
     for (const { client } of this.clients) {
       client.onClose = null;   // niente riconnessione dopo la chiusura voluta
       try { client.close(); } catch { /* già chiuso */ }

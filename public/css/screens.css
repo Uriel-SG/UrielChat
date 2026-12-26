@@ -1500,3 +1500,25 @@
 .qr-zoom[hidden] { display: none !important; }
 .qr-zoom canvas { width: min(98vw, 82vh); height: min(98vw, 82vh); }
 .qr-zoom p { margin: 0; color: #333; font-size: 14px; }
+
+/* ---------- impostazioni avanzate ---------- */
+.settings-advanced > summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  padding: 14px 16px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--steel-bright);
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.settings-advanced > summary::-webkit-details-marker { display: none; }
+.settings-advanced > summary > span { flex: 1; }
+.settings-advanced > summary::after { content: '›'; font-size: 20px; line-height: 1; transition: transform 0.15s; }
+.settings-advanced[open] > summary::after { transform: rotate(90deg); }
+.settings-advanced > summary > small { order: 1; flex-basis: 100%; color: var(--text-dim); font-weight: 400; font-size: 13px; }
+.settings-advanced > .settings-group { margin-top: 14px; }

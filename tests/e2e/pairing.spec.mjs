@@ -35,6 +35,7 @@ test('accoppiamento lento: oltre 30 s di attesa non uccidono la sessione', async
   // Modalità manuale locale (STUN off → nessuna risposta automatica via bus)
   for (const page of [alice, bob]) {
     await page.click('#btn-settings');
+    await page.evaluate(() => { document.getElementById('settings-advanced').open = true; });
     await page.uncheck('#toggle-stun');
     await page.click('#screen-settings .btn-back');
   }
