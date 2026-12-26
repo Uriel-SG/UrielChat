@@ -1,5 +1,6 @@
 import { dbGet, dbPut, dbDelete } from './db.js';
 import { enc, dec } from '../crypto/util.js';
+import { editEntries, scrubRefs } from '../net/msg-ref.js';
 
 export const HISTORY_KEY = 'uriel.history';
 export const MAX_HISTORY_FILE_BYTES = 1500000;
@@ -115,9 +116,9 @@ const isOutboxItem = (it) => Boolean(it) && typeof it.id === 'string' && (
 
 function outboxRecord(it) {
   const { id, ts } = it;
-  if (it.t === 'f') return { id, ts, t: 'f', name: it.name, mime: it.mime, size: it.size };
+  if (it.t === 'f') return { id, ts, t: 'f', name: it.name, mime: it.mime, size: it.size, ...(it.re ? { re: it.re } : {}) };
   if (it.t === 'l') return { id, ts, t: 'l', lat: it.lat, lon: it.lon, acc: it.acc ?? null };
-  return { id, ts, text: it.text };
+  return { id, ts, text: it.text, ...(it.ed ? { ed: true } : {}), ...(it.re ? { re: it.re } : {}) };
 }
 
 const outboxFileKey = (fp, id) => fp + ':' + id;
@@ -205,7 +206,18 @@ export async function deleteHistoryEntry(fp, id) {
   return queueContactOp(fp, async () => {
     const list = await readEntriesUnlocked(fp);
     const next = list.filter((item) => item.id !== id);
-    if (next.length === list.length) return false;
+    if (next.length === list.length && !list.some((item) => item.re?.id === id)) return false;
+    await writeEntriesUnlocked(fp, scrubRefs(next, id));   // il testo non deve sopravvivere nelle citazioni
+    return true;
+  });
+}
+
+/** Sostituisce il testo di un messaggio. false se non c'è o se non è di chi lo modifica. */
+export async function editHistoryEntry(fp, id, text, out) {
+  if (!fp || !id) return false;
+  return queueContactOp(fp, async () => {
+    const next = editEntries(await readEntriesUnlocked(fp), id, text, out);
+    if (!next) return false;
     await writeEntriesUnlocked(fp, next);
     return true;
   });

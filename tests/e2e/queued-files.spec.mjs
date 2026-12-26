@@ -113,6 +113,7 @@ test('foto, file, vocale e posizione restano in attesa, anche a app chiusa, e ar
   // su disco c'è tutto, ma illeggibile; ciò che si elimina sparisce anche da lì
   await expect.poll(async () => (await disk(a)).filter((r) => r.file).length).toBe(4);
   await a.page.locator('.msg.out', { hasText: 'sbagliato.txt' }).click({ button: 'right' });
+  await a.page.click('#msg-sheet-delete');
   await a.page.click('#uc-modal-ok');
   await expect.poll(async () => (await disk(a)).filter((r) => r.file).length).toBe(3);
   const raw = (await disk(a)).map((r) => r.raw).join('');

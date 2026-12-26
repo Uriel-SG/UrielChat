@@ -1479,6 +1479,74 @@
 .contact-sheet-head { display: flex; flex-direction: column; gap: 4px; padding: 0 14px 10px; }
 .contact-sheet-head strong { font-family: var(--display); font-size: 17px; color: #fff; overflow-wrap: anywhere; }
 
+/* ---------- risposte, modifiche e menu del messaggio ---------- */
+
+.msg.in, .msg.out { position: relative; touch-action: pan-y; transition: transform 0.18s ease; }
+.msg.swiping { transition: none; }
+.msg.swiping::before {
+  content: "↩";
+  position: absolute;
+  left: -38px;
+  top: 50%;
+  width: 28px;
+  height: 28px;
+  margin-top: -14px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(127, 163, 217, 0.14);
+  color: var(--text-dim);
+  font-size: 15px;
+}
+.msg.swipe-armed::before { background: var(--steel-deep); color: #fff; }
+.chat-log { overflow-x: hidden; }
+.msg-quote {
+  display: block;
+  width: 100%;
+  margin: 0 0 6px;
+  padding: 6px 10px;
+  border: none;
+  border-left: 3px solid var(--steel-bright);
+  border-radius: 6px;
+  background: rgba(5, 8, 15, 0.32);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.msg-quote-who { display: block; font-size: 12px; font-weight: 600; color: var(--steel-bright); }
+.msg-quote-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.35;
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.msg-edited { font-style: italic; }
+.msg-flash { animation: msg-flash 1.4s ease; }
+@keyframes msg-flash {
+  0%, 60% { box-shadow: 0 0 0 2px var(--steel-bright); }
+  100% { box-shadow: 0 0 0 2px transparent; }
+}
+.compose-ref {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px max(12px, var(--sar), calc((100% - 720px) / 2)) 8px max(12px, var(--sal), calc((100% - 720px) / 2));
+  border-top: 1px solid var(--line);
+  background: rgba(12, 19, 34, 0.94);
+}
+.compose-ref[hidden] { display: none !important; }
+.compose-ref-info { flex: 1; min-width: 0; padding-left: 10px; border-left: 3px solid var(--steel-bright); }
+.compose-ref-title { font-size: 12px; font-weight: 600; color: var(--steel-bright); }
+.compose-ref-text { font-size: 13px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.msg-sheet-preview { padding: 0 14px 10px; font-size: 13px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
 /* ---------- barra sopra il campo di testo (collegati / salva) ---------- */
 
 .chat-offer {

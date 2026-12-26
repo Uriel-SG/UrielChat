@@ -57,7 +57,8 @@ async function serveWorkerModule(mod, prefix, req, res, path, env) {
       method: req.method,
       headers: {
         'content-type': req.headers['content-type'] || 'application/json',
-        'cf-connecting-ip': '127.0.0.1',
+        // i test danno a ogni dispositivo il suo indirizzo: il limite del relay è per IP
+        'cf-connecting-ip': req.headers['x-forwarded-for'] || '127.0.0.1',
       },
     };
     if (chunks.length) init.body = Buffer.concat(chunks);

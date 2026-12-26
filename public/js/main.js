@@ -25,6 +25,7 @@ import { createRendezvousTransport } from './net/transport/index.js';
 import { reachContact } from './net/rendezvous-flow.js';
 import { RingListener } from './net/ring.js';
 import { AnswerWatch } from './net/answer-watch.js';
+import { makeRef, refToWire, refFromWire, fileKind, scrubRefs, editEntries } from './net/msg-ref.js';
 import {
   enablePush, disablePush, unregisterContactPush, registerCapability, revokeCapability,
   pushBase, probePush, wakeContact, pushSupported, loadPushConfig, savePushConfig,
@@ -34,7 +35,7 @@ import { dbWipeAll } from './store/db.js';
 import {
   HISTORY_KEY, MAX_HISTORY_FILE_BYTES, isHistoryEnabled, setHistoryEnabled,
   hasContactHistory, loadContactHistory, appendHistoryEntry,
-  deleteHistoryEntry, clearContactHistory, replaceContactHistory,
+  deleteHistoryEntry, editHistoryEntry, clearContactHistory, replaceContactHistory,
   loadOutbox, saveOutbox, loadOutboxFile, forgetHistoryKey,
 } from './store/history.js';
 import {
@@ -126,7 +127,9 @@ $('input-message')?.addEventListener('blur', () => { setTimeout(syncChatViewport
 
 function showScreen(id) {
   closeContactSheet();
+  closeMsgSheet();
   closeQrZoom();
+  if (id !== 'screen-chat') clearComposeRef();
   if (id === 'screen-home') renderHome();
   if (document.activeElement && document.activeElement !== document.body) {
     try { document.activeElement.blur?.(); } catch {}
@@ -171,6 +174,7 @@ function syncBackGuard(id) {
 /** Azione "indietro" della schermata attiva. false = siamo alla radice. */
 async function handleSystemBack() {
   if (!$('menu-sheet').hidden) { closeMenu(); return true; }
+  if (!$('msg-sheet').hidden) { closeMsgSheet(); return true; }
   if (!$('qr-zoom').hidden) { closeQrZoom(); return true; }
   const active = document.querySelector('.screen.active');
   if (!active || ROOT_SCREENS.has(active.id)) return false;
@@ -1227,7 +1231,8 @@ function finishConnection(ready) {
   chatTtlSec = 0;
   sessionHistoryBuf = [];
   incomingFiles.clear();
-  if (!resumeInChat) { clearPendingAttachment(); ++chatOpenSeq; }   // stessa chat: l'allegato scelto resta pronto
+  editWaiters.clear();
+  if (!resumeInChat) { clearComposeRef(); clearPendingAttachment(); ++chatOpenSeq; }   // stessa chat: ciò che è pronto resta
   if ($('menu-ttl')) $('menu-ttl').textContent = t('chat.ttlMenu', { val: t('menu.cancel') === 'Cancel' ? 'Off' : 'Off' });
   activeConn = {
     ...(activeConn || {}),
@@ -1540,7 +1545,7 @@ function persistChatEntry(fp, entry) {
 
 function renderHistoryEntry(entry, { container, fp, historyOnly = false, scroll = false } = {}) {
   if (!entry || !container) return;
-  const opts = { id: entry.id || null, ts: entry.ts || null, container, fp, historyOnly, scroll };
+  const opts = { id: entry.id || null, ts: entry.ts || null, container, fp, historyOnly, scroll, re: entry.re || null, edited: Boolean(entry.ed) };
   if (entry.t === 'm' && typeof entry.text === 'string') {
     addChatMsg(entry.text, Boolean(entry.out), opts);
   } else if (entry.t === 'f' && typeof entry.b64 === 'string') {
@@ -1553,58 +1558,342 @@ function renderHistoryEntry(entry, { container, fp, historyOnly = false, scroll 
   }
 }
 
-function attachMessageDelete(div, { id = null, outgoing = false, fp = null, historyOnly = false } = {}) {
-  if (id) div.dataset.msgId = id;
-  div.dataset.msgOut = outgoing ? '1' : '0';
+const findMsg = (id, out, root = $('chat-log')) =>
+  (id ? root.querySelector(`[data-msg-id="${id}"][data-msg-out="${out ? 1 : 0}"]`) : null);
 
-  const promptDelete = async () => {
-    const canSyncRemote = !historyOnly && outgoing && id && activeConn?.channel && !activeConn.gone;
-    const promptKey = canSyncRemote ? 'chat.delOutConfirm' : 'chat.delInConfirm';
-    if (!(await confirmModal(t(promptKey), { danger: true, okText: t('chat.delBtn') }))) return;
-    removeChatElement(div);
-    const targetFp = fp || activeConn?.peerFingerprint;
-    if (id && !historyOnly) {
-      sessionHistoryBuf = sessionHistoryBuf.filter((item) => item.id !== id);
-    }
-    if (id && targetFp && isSavedContactFp(targetFp)) {
-      deleteHistoryEntry(targetFp, id).catch(() => {});
-    }
-    if (id && outgoing && pendingOutbox.has(targetFp)) {
-      setOutbox(targetFp, pendingOutbox.get(targetFp).filter((it) => it.id !== id));
-      refreshChatOffer();
-    }
-    if (canSyncRemote && activeConn.channel.readyState === 'open') {
-      sendEncryptedPayload(JSON.stringify({ k: 'del', id })).catch(() => {});
-    }
-    if (historyOnly && $('history-log') && !$('history-log').querySelector('.msg:not(.system)')) {
-      clearLogElements($('history-log'));
-      addSystemMsg(t('history.empty', { alias: activeHistoryContact?.alias || '' }), $('history-log'));
-    }
-  };
+/* ---------- citazioni ---------- */
+
+function refLabel({ t: kind, s }) {
+  if (kind === 'i') return '📷 ' + t('chat.attachPhoto');
+  if (kind === 'a') return '🎤 ' + t('chat.attachVoice');
+  if (kind === 'f') return '📎 ' + (s || t('chat.attachDoc'));
+  if (kind === 'l') return '📍 ' + t('chat.attachLoc');
+  if (kind === 'e') return '⏱ ' + t('chat.quoteTimed');
+  if (kind === 'x') return t('chat.quoteDeleted');
+  return s;
+}
+
+function peerNameFor(fp) {
+  return loadContacts().find((c) => c.fingerprint === fp)?.alias || activeConn?.peerAlias || t('chat.contact');
+}
+
+const refOf = (m) => makeRef({ id: m.id, out: m.outgoing, kind: m.kind, text: m.kind === 'f' ? m.name : m.text, ttl: m.ttlSec });
+
+function makeQuote(re, container, fp) {
+  const root = container.closest('.chat-log') || container;
+  const original = re.t === 'x' || re.t === 'e' ? null
+    : root.querySelector(`[data-msg-id="${re.id}"]`)?._msg;
+  const ref = (original && refOf(original)) || re;   // fa fede il messaggio che ho io
+  const box = document.createElement('button');
+  box.type = 'button';
+  box.className = 'msg-quote';
+  box.dataset.quoteId = re.id;
+  const who = document.createElement('span');
+  who.className = 'msg-quote-who';
+  who.textContent = ref.out ? t('chat.you') : peerNameFor(fp || activeConn?.peerFingerprint);
+  const what = document.createElement('span');
+  what.className = 'msg-quote-text';
+  what.textContent = refLabel(ref);
+  box.append(who, what);
+  box.addEventListener('click', () => {
+    const el = root.querySelector(`[data-msg-id="${re.id}"]`);
+    if (!el) { toast(t('chat.quoteMissing')); return; }
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.remove('msg-flash');
+    void el.offsetWidth;   // riavvia l'animazione
+    el.classList.add('msg-flash');
+  });
+  return box;
+}
+
+function newBubble(outgoing, { re, container, fp }) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + (outgoing ? 'out' : 'in');
+  if (re) div.appendChild(makeQuote(re, container, fp));
+  return div;
+}
+
+/** Testo nuovo a video, anche dove è citato. */
+function setMsgText(div, text, { edited = true } = {}) {
+  if (!div?._msg || div._msg.kind !== 'm') return;
+  div._msg.text = text;
+  div.querySelector('.msg-text').textContent = text;
+  if (edited && !div._msg.edited) {
+    div._msg.edited = true;
+    div.querySelector('.meta')?.prepend(editedTag());
+  }
+  if (!div._msg.ttlSec) {
+    for (const q of $('chat-log').querySelectorAll(`[data-quote-id="${div._msg.id}"] .msg-quote-text`)) q.textContent = refLabel(refOf(div._msg));
+  }
+  chatSearch.refresh();
+}
+
+function editedTag() {
+  const tag = document.createElement('span');
+  tag.className = 'msg-edited';
+  tag.textContent = t('chat.edited') + ' · ';
+  return tag;
+}
+
+/** Un messaggio eliminato non deve sopravvivere nelle risposte che lo citano. */
+function forgetQuoted(id, fp) {
+  if (!id) return;
+  for (const q of document.querySelectorAll(`[data-quote-id="${id}"] .msg-quote-text`)) q.textContent = t('chat.quoteDeleted');
+  sessionHistoryBuf = scrubRefs(sessionHistoryBuf, id);
+  const waiting = pendingOutbox.get(fp);
+  if (waiting?.some((it) => it.re?.id === id)) setOutbox(fp, scrubRefs(waiting, id));
+  if (composeRef?.id === id) clearComposeRef();
+}
+
+/* ---------- azioni su un messaggio: menu e scorrimento ---------- */
+
+async function deleteMessage(div) {
+  const { id, outgoing, fp, historyOnly } = div._msg;
+  const canSyncRemote = !historyOnly && outgoing && id && activeConn?.channel && !activeConn.gone;
+  const promptKey = canSyncRemote ? 'chat.delOutConfirm' : 'chat.delInConfirm';
+  if (!(await confirmModal(t(promptKey), { danger: true, okText: t('chat.delBtn') }))) return;
+  removeChatElement(div);
+  const targetFp = fp || activeConn?.peerFingerprint;
+  if (id && !historyOnly) {
+    sessionHistoryBuf = sessionHistoryBuf.filter((item) => item.id !== id);
+  }
+  if (id && targetFp && isSavedContactFp(targetFp)) {
+    deleteHistoryEntry(targetFp, id).catch(() => {});
+  }
+  if (id && outgoing && pendingOutbox.has(targetFp)) {
+    setOutbox(targetFp, pendingOutbox.get(targetFp).filter((it) => it.id !== id));
+    refreshChatOffer();
+  }
+  forgetQuoted(id, targetFp);
+  if (canSyncRemote && activeConn?.channel?.readyState === 'open') {
+    sendEncryptedPayload(JSON.stringify({ k: 'del', id })).catch(() => {});
+  }
+  if (historyOnly && $('history-log') && !$('history-log').querySelector('.msg:not(.system)')) {
+    clearLogElements($('history-log'));
+    addSystemMsg(t('history.empty', { alias: activeHistoryContact?.alias || '' }), $('history-log'));
+  }
+}
+
+const canReplyTo = (m) => Boolean(m.id && !m.historyOnly && canCompose());
+const canEditMsg = (m) => canReplyTo(m) && m.outgoing && m.kind === 'm';
+
+let sheetMsg = null;
+function openMsgSheet(div) {
+  const m = div._msg;
+  sheetMsg = div;
+  $('msg-sheet-preview').textContent = refLabel(m.kind === 'm' ? { t: 'm', s: m.text } : { t: m.kind, s: m.name });
+  $('msg-sheet-reply').hidden = !canReplyTo(m);
+  $('msg-sheet-copy').hidden = m.kind !== 'm' && m.kind !== 'l';
+  $('msg-sheet-edit').hidden = !canEditMsg(m);
+  $('msg-sheet').hidden = false;
+  $('menu-backdrop').hidden = false;
+}
+function closeMsgSheet() {
+  if ($('msg-sheet').hidden) return;
+  sheetMsg = null;
+  $('msg-sheet').hidden = true;
+  $('msg-sheet-preview').textContent = '';
+  $('menu-backdrop').hidden = true;
+}
+const onSheet = (id, fn) => $(id).addEventListener('click', () => {
+  const div = sheetMsg;
+  closeMsgSheet();
+  if (div?.isConnected) fn(div);
+});
+onSheet('msg-sheet-reply', (div) => startReply(div));
+onSheet('msg-sheet-edit', (div) => startEdit(div));
+onSheet('msg-sheet-delete', (div) => { deleteMessage(div); });
+onSheet('msg-sheet-copy', async (div) => {
+  toast(t(await copyTextToClipboard(div._msg.text) ? 'chat.copied' : 'host.copyFail'));
+});
+$('msg-sheet-cancel').addEventListener('click', closeMsgSheet);
+$('menu-backdrop').addEventListener('click', closeMsgSheet);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMsgSheet(); });
+
+const SWIPE_REPLY_PX = 56;
+const SWIPE_EDGE_PX = 24;    // dal bordo parte il gesto "indietro" del telefono
+
+/** Tenere premuto (o tasto destro) apre il menu; scorrere verso destra risponde. */
+function attachMessageActions(div, info) {
+  div._msg = info;
+  if (info.id) div.dataset.msgId = info.id;
+  div.dataset.msgOut = info.outgoing ? '1' : '0';
 
   let timer = 0;
   let startX = 0;
   let startY = 0;
+  let swipe = 0;       // 0 no · 1 possibile · 2 in corso
+  let armed = false;
+  let opened = false;  // questo tocco ha aperto il menu
+  const openSheet = () => { opened = true; openMsgSheet(div); };
   const cancelPress = () => { if (timer) { clearTimeout(timer); timer = 0; } };
+  const endSwipe = () => {
+    const reply = swipe === 2 && armed;
+    if (swipe === 2) { div.style.transform = ''; div.classList.remove('swiping', 'swipe-armed'); }
+    swipe = 0;
+    armed = false;
+    return reply;
+  };
 
   div.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     startX = e.clientX;
     startY = e.clientY;
+    opened = false;
     cancelPress();
-    timer = setTimeout(() => { timer = 0; promptDelete(); }, 520);
+    swipe = e.pointerType !== 'mouse' && e.isPrimary && startX > SWIPE_EDGE_PX
+      && !e.target.closest?.('audio') && canReplyTo(info) ? 1 : 0;
+    timer = setTimeout(() => { timer = 0; if (swipe !== 2) { swipe = 0; openSheet(); } }, 520);
   });
   div.addEventListener('pointermove', (e) => {
-    if (timer && (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10)) cancelPress();
+    const dx = e.clientX - startX;
+    const dy = Math.abs(e.clientY - startY);
+    if (timer && (Math.abs(dx) > 10 || dy > 10)) cancelPress();
+    if (swipe === 1 && (dy > 12 || dx < -12)) swipe = 0;
+    if (swipe === 1 && dx > 12 && dx > dy * 1.5) {
+      swipe = 2;
+      div.classList.add('swiping');
+      try { div.setPointerCapture(e.pointerId); } catch { /* puntatore già rilasciato */ }
+    }
+    if (swipe !== 2) return;
+    div.style.transform = `translateX(${Math.max(0, Math.min(dx, SWIPE_REPLY_PX + 16))}px)`;
+    if ((dx >= SWIPE_REPLY_PX) !== armed) {
+      armed = !armed;
+      div.classList.toggle('swipe-armed', armed);
+      if (armed) { try { navigator.vibrate?.(12); } catch { /* non disponibile */ } }
+    }
   });
-  div.addEventListener('pointerup', cancelPress);
-  div.addEventListener('pointercancel', cancelPress);
+  div.addEventListener('pointerup', () => { cancelPress(); if (endSwipe()) startReply(div); });
+  div.addEventListener('pointercancel', () => { cancelPress(); endSwipe(); });
   div.addEventListener('pointerleave', cancelPress);
   div.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     cancelPress();
-    promptDelete();
+    if (swipe !== 2) openSheet();
   });
+  // alzando il dito, lo stesso tocco premerebbe la voce del menu comparsa sotto
+  div.addEventListener('touchend', (e) => { if (opened && e.cancelable) e.preventDefault(); }, { passive: false });
+}
+
+/* ---------- risposta o modifica in corso (barra sopra il campo) ---------- */
+
+let composeRef = null;   // { mode: 'reply'|'edit', id, re, draft }
+
+function showComposeRef(title, preview) {
+  $('compose-ref-title').textContent = title;
+  $('compose-ref-text').textContent = preview;
+  const log = $('chat-log');
+  const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  $('compose-ref').hidden = false;
+  if (atEnd) log.scrollTop = log.scrollHeight;   // la barra non deve coprire l'ultimo messaggio
+  const input = $('input-message');
+  try { input.focus({ preventScroll: true }); input.setSelectionRange(input.value.length, input.value.length); } catch { /* campo disabilitato */ }
+}
+
+function startReply(div) {
+  const m = div._msg;
+  if (!canReplyTo(m)) return;
+  const re = refOf(m);
+  if (!re) return;
+  clearComposeRef();
+  composeRef = { mode: 'reply', id: m.id, re };
+  showComposeRef(t('chat.replyTo', { alias: m.outgoing ? t('chat.yourself') : peerNameFor(activeConn.peerFingerprint) }), refLabel(re));
+}
+
+function startEdit(div) {
+  const m = div._msg;
+  if (!canEditMsg(m)) return;
+  clearComposeRef();
+  composeRef = { mode: 'edit', id: m.id, draft: $('input-message').value };
+  $('input-message').value = m.text;
+  autoResizeCompose();
+  showComposeRef(t('chat.editing'), m.text.replace(/\s+/g, ' '));
+}
+
+/** Annulla; dopo una modifica torna ciò che si stava scrivendo. */
+function clearComposeRef() {
+  if (!composeRef) return;
+  const { mode, draft } = composeRef;
+  composeRef = null;
+  $('compose-ref').hidden = true;
+  $('compose-ref-title').textContent = '';
+  $('compose-ref-text').textContent = '';
+  if (mode === 'edit') { $('input-message').value = draft || ''; autoResizeCompose(); }
+}
+$('btn-compose-ref-clear').addEventListener('click', clearComposeRef);
+$('input-message').addEventListener('keydown', (e) => { if (e.key === 'Escape') clearComposeRef(); });
+
+/** Aggiorna un testo in memoria e in cronologia. true se il messaggio c'era. */
+async function storeEdit(fp, id, text, out) {
+  const buf = editEntries(sessionHistoryBuf, id, text, out);
+  if (buf) sessionHistoryBuf = buf;
+  const saved = isSavedContactFp(fp) && await editHistoryEntry(fp, id, text, out).catch(() => false);
+  return Boolean(buf || saved);
+}
+
+const editWaiters = new Map();   // id -> { plain }: conferme attese per una modifica
+
+async function sendEdit({ id, text, ttl }) {
+  // la conferma del messaggio originale può arrivare ancora: non è quella della modifica
+  const plain = findMsg(id, true)?.querySelector('.msg-status')?.dataset.status === 'sent';
+  editWaiters.set(id, { plain });
+  await sendEncryptedPayload(JSON.stringify({ k: 'm', id, text, ed: 1, ttl }));
+}
+
+/** Conferma dal contatto. Chi ha una versione vecchia ignora la modifica e conferma senza `ed`. */
+function onAck(id, isEdit) {
+  const w = editWaiters.get(id);
+  if (w && isEdit) editWaiters.delete(id);
+  else if (w?.plain) w.plain = false;
+  else if (w) {
+    editWaiters.delete(id);
+    addSystemMsg(t('chat.editOld', { alias: activeConn?.peerAlias || '' }));
+  }
+  setMsgStatus(id, 'delivered');
+  ackWaiters.get(id)?.();
+}
+
+async function applyEdit(id, text) {
+  const div = findMsg(id, true);
+  const fp = activeConn?.peerFingerprint;
+  if (!div || !fp) return;
+  const queue = pendingOutbox.get(fp) || [];
+  const unsent = queue.find((it) => it.id === id && !it.ed);
+  setMsgText(div, text, { edited: !unsent });
+  if (unsent) {   // non è ancora partito: il contatto vedrà solo il testo finale
+    setOutbox(fp, queue.map((it) => (it === unsent ? { ...it, text } : it)));
+    return;
+  }
+  storeEdit(fp, id, text, true);
+  const ttl = div._msg.ttlSec || 0;
+  const without = () => (pendingOutbox.get(fp) || []).filter((it) => it.id !== id);
+  if (queue.some((it) => it.id === id)) setOutbox(fp, without());
+  if (chatIsOpen()) {
+    try {
+      await sendEdit({ id, text, ttl });
+      setMsgStatus(id, 'sent');
+      return;
+    } catch { /* caduta la linea: resta in attesa */ }
+  }
+  // non chiama il contatto: una correzione può aspettare il prossimo collegamento
+  setOutbox(fp, [...without(), { id, text, ed: true, ttl, ts: Date.now(), disk: !ttl && isHistoryEnabled() && isSavedContactFp(fp) }]);
+  setMsgStatus(id, 'queued');
+  refreshChatOffer();
+}
+
+/** Il contatto ha modificato un SUO messaggio. */
+async function receiveEdit(id, text, ttl, re) {
+  const fp = activeConn?.peerFingerprint;
+  sendEncryptedPayload(JSON.stringify({ k: 'ack', id, ed: 1 })).catch(() => {});
+  const known = findMsg(id, false)?._msg.kind === 'm';
+  const stored = await storeEdit(fp, id, text, false);
+  if (activeConn?.peerFingerprint !== fp) return;
+  const div = findMsg(id, false);
+  if (div) { setMsgText(div, text); return; }
+  // originale mai visto qui (cronologia spenta): meglio mostrarlo che perderlo; a tempo = già scaduto
+  if (known || stored || ttl) return;
+  addChatMsg(text, false, { id, re, edited: true });
+  persistChatEntry(fp, { id, t: 'm', out: false, ts: Date.now(), text, ed: true });
 }
 
 function msgStatusGlyph(status) {
@@ -1614,45 +1903,49 @@ function msgStatusGlyph(status) {
   return '';
 }
 
-function appendMsgMeta(div, { outgoing, ttlSec = 0, ts = null, historyOnly = false, status = null }) {
+function appendMsgMeta(div, { outgoing, ttlSec = 0, ts = null, historyOnly = false, status = null, edited = false }) {
   const meta = document.createElement('span');
   meta.className = 'meta';
   meta.textContent = new Date(ts || Date.now()).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
     + (ttlSec > 0 ? ' · ⏱' + ttlSec + 's' : '');
-  if (outgoing && !historyOnly && status) {
-    const st = document.createElement('span');
-    st.className = 'msg-status' + (status === 'delivered' ? ' delivered' : '');
-    st.dataset.status = status;
-    st.textContent = msgStatusGlyph(status);
+  if (edited) meta.prepend(editedTag());
+  div.appendChild(meta);
+  if (outgoing && !historyOnly && status) setStatusGlyph(meta, status);
+}
+
+function setStatusGlyph(meta, status) {
+  let st = meta.querySelector('.msg-status');
+  if (!st) {
+    st = document.createElement('span');
+    st.className = 'msg-status';
     meta.appendChild(st);
   }
-  div.appendChild(meta);
+  st.dataset.status = status;
+  st.textContent = msgStatusGlyph(status);
+  st.classList.toggle('delivered', status === 'delivered');
 }
 
 function setMsgStatus(msgId, status) {
-  if (!msgId) return;
-  const el = $('chat-log')?.querySelector(`[data-msg-id="${msgId}"][data-msg-out="1"] .msg-status`);
-  if (!el) return;
-  el.dataset.status = status;
-  el.textContent = msgStatusGlyph(status);
-  el.classList.toggle('delivered', status === 'delivered');
+  const meta = findMsg(msgId, true)?.querySelector('.meta');
+  if (meta) setStatusGlyph(meta, status);
 }
 
-function addChatMsg(text, outgoing, { id = null, ttlSec = 0, ts = null, container = $('chat-log'), fp = null, historyOnly = false, scroll = true, status = null } = {}) {
-  const div = document.createElement('div');
-  div.className = 'msg ' + (outgoing ? 'out' : 'in');
-  div.textContent = text; // SEMPRE textContent: mai innerHTML
-  appendMsgMeta(div, { outgoing, ttlSec, ts, historyOnly, status });
-  attachMessageDelete(div, { id, outgoing, fp, historyOnly });
+function addChatMsg(text, outgoing, { id = null, ttlSec = 0, ts = null, container = $('chat-log'), fp = null, historyOnly = false, scroll = true, status = null, re = null, edited = false } = {}) {
+  const div = newBubble(outgoing, { re, container, fp });
+  const body = document.createElement('span');
+  body.className = 'msg-text';
+  body.textContent = text; // SEMPRE textContent: mai innerHTML
+  div.appendChild(body);
+  appendMsgMeta(div, { outgoing, ttlSec, ts, historyOnly, status, edited });
+  attachMessageActions(div, { kind: 'm', text, id, outgoing, fp, historyOnly, ttlSec, edited });
   container.appendChild(div);
   if (scroll) container.scrollTop = container.scrollHeight;
   if (container === $('chat-log')) chatSearch.refresh();
   if (!historyOnly && ttlSec > 0) setTimeout(() => removeChatElement(div), ttlSec * 1000);
 }
 
-function addFileMsg({ name, mime, bytes }, outgoing, { id = null, ttlSec = 0, ts = null, container = $('chat-log'), fp = null, historyOnly = false, scroll = true, status = null } = {}) {
-  const div = document.createElement('div');
-  div.className = 'msg ' + (outgoing ? 'out' : 'in');
+function addFileMsg({ name, mime, bytes }, outgoing, { id = null, ttlSec = 0, ts = null, container = $('chat-log'), fp = null, historyOnly = false, scroll = true, status = null, re = null } = {}) {
+  const div = newBubble(outgoing, { re, container, fp });
   const label = document.createElement('div');
   label.textContent = name;
   div.appendChild(label);
@@ -1681,7 +1974,7 @@ function addFileMsg({ name, mime, bytes }, outgoing, { id = null, ttlSec = 0, ts
     div.appendChild(a);
   }
   appendMsgMeta(div, { outgoing, ttlSec, ts, historyOnly, status });
-  attachMessageDelete(div, { id, outgoing, fp, historyOnly });
+  attachMessageActions(div, { kind: fileKind(mime), name, id, outgoing, fp, historyOnly, ttlSec });
   container.appendChild(div);
   if (scroll) container.scrollTop = container.scrollHeight;
   if (container === $('chat-log')) chatSearch.refresh();
@@ -1710,7 +2003,7 @@ function addLocationMsg({ lat, lon, acc = null }, outgoing, { id = null, ttlSec 
   box.appendChild(link);
   div.appendChild(box);
   appendMsgMeta(div, { outgoing, ttlSec, ts, historyOnly, status });
-  attachMessageDelete(div, { id, outgoing, fp, historyOnly });
+  attachMessageActions(div, { kind: 'l', text: latStr + ', ' + lonStr, id, outgoing, fp, historyOnly, ttlSec });
   container.appendChild(div);
   if (scroll) container.scrollTop = container.scrollHeight;
   if (container === $('chat-log')) chatSearch.refresh();
@@ -1962,7 +2255,8 @@ document.addEventListener('keydown', (e) => {
 // Messaggi, file e posizioni inviati mentre il contatto non è collegato: partono
 // al prossimo collegamento. Sopravvivono alla chiusura dell'app (cifrati su disco),
 // tranne quelli effimeri o con la cronologia spenta, che restano solo in RAM.
-// Voci: { id, ts, ttl, disk } + { text } | { t:'f', name, mime, size, bytes? } | { t:'l', lat, lon, acc }
+// Voci: { id, ts, ttl, disk, re? } + { text, ed? } | { t:'f', name, mime, size, bytes? } | { t:'l', lat, lon, acc }
+// `ed` = modifica di un messaggio già consegnato, con lo stesso id
 const pendingOutbox = new Map();
 let outboxReady = Promise.resolve();
 let chatOpenSeq = 0;             // conversazione a video: chi carica file da disco controlla che sia ancora quella
@@ -1994,7 +2288,11 @@ function canCompose(fp = activeConn?.peerFingerprint) {
 
 /** Mostra una voce in attesa. I file riletti da disco vanno prima caricati. */
 function renderOutboxItem(item, status) {
-  const opts = { id: item.id, ttlSec: item.ttl, ts: item.ts, status };
+  if (item.ed) {   // il messaggio è già in chat, con il testo nuovo
+    setMsgStatus(item.id, status);
+    return;
+  }
+  const opts = { id: item.id, ttlSec: item.ttl, ts: item.ts, status, re: item.re || null };
   if (item.t === 'f') {
     if (item.bytes) addFileMsg({ name: item.name, mime: item.mime, bytes: item.bytes }, true, opts);
   } else if (item.t === 'l') addLocationMsg(item, true, opts);
@@ -2051,7 +2349,7 @@ const FILE_ACK_MS = 30000;
 const ackWaiters = new Map();          // id del file -> conferma di ricezione
 
 /** Invia un file a pezzi. Si ferma se la chat cambia o se `wanted()` diventa falso. */
-async function sendFileFrames({ id, name, mime, bytes, ttl }, wanted = () => true) {
+async function sendFileFrames({ id, name, mime, bytes, ttl, re }, wanted = () => true) {
   const { channel } = activeConn;
   const push = async (obj) => {
     while (channel.bufferedAmount > SEND_BUFFER_MAX && channel.readyState === 'open') {
@@ -2063,7 +2361,7 @@ async function sendFileFrames({ id, name, mime, bytes, ttl }, wanted = () => tru
   const chunks = channel.isWssOnly ? chunkBytes(bytes, 8 * 1024) : chunkBytes(bytes);
   await push({ k: 'file-start', id, name, mime, total: bytes.length, count: chunks.length });
   for (let i = 0; i < chunks.length; i++) await push({ k: 'file-chunk', id, i, d: toB64(chunks[i]) });
-  await push({ k: 'file-end', id, ttl });
+  await push({ k: 'file-end', id, ttl, re: refToWire(re) });
 }
 
 /** true quando il contatto conferma di avere il file; false se cade la linea o non conferma. */
@@ -2128,15 +2426,28 @@ async function flushPendingOutbox(peerFp) {
           continue;
         }
         setMsgStatus(item.id, 'delivered');
+      } else if (item.ed) {
+        await sendEdit(item);
+        if (!live()) break;
+        setMsgStatus(item.id, 'sent');
+        const now = queue().find((it) => it.id === item.id);
+        if (now === item) remove(item.id);   // modificato di nuovo mentre partiva: si ripassa
+        continue;
       } else {
         await sendEncryptedPayload(JSON.stringify(item.t === 'l'
           ? { k: 'loc', id: item.id, lat: item.lat, lon: item.lon, acc: item.acc, ttl: item.ttl }
-          : { k: 'm', id: item.id, text: item.text, ttl: item.ttl }));
+          : { k: 'm', id: item.id, text: item.text, ttl: item.ttl, re: refToWire(item.re) }));
         if (!live()) break;
         if (shown(item.id)) setMsgStatus(item.id, 'sent');
         else renderOutboxItem(item, 'sent');
       }
-      if (!item.ttl && queue().some((it) => it.id === item.id)) persistOutboxItem(peerFp, item);
+      const now = queue().find((it) => it.id === item.id);
+      if (!item.ttl && now) persistOutboxItem(peerFp, now);
+      if (now && now.text !== item.text) {   // corretto mentre partiva: ora è una modifica
+        setOutbox(peerFp, queue().map((it) => (it === now ? { ...now, ed: true, re: undefined } : it)));
+        setMsgText(findMsg(item.id, true), now.text);
+        continue;
+      }
       remove(item.id);
     }
   } catch { /* resta in attesa per il prossimo collegamento */ } finally {
@@ -2147,7 +2458,7 @@ async function flushPendingOutbox(peerFp) {
 
 /** Consegnato: dalla coda passa alla cronologia (i file oltre il limite no, come quelli inviati subito). */
 function persistOutboxItem(fp, item) {
-  const base = { id: item.id, out: true, ts: item.ts || Date.now() };
+  const base = { id: item.id, out: true, ts: item.ts || Date.now(), ...(item.re ? { re: item.re } : {}) };
   if (item.t === 'l') persistChatEntry(fp, { ...base, t: 'l', lat: item.lat, lon: item.lon, acc: item.acc });
   else if (item.t !== 'f') persistChatEntry(fp, { ...base, t: 'm', text: item.text });
   else if (item.size <= MAX_HISTORY_FILE_BYTES) {
@@ -2522,6 +2833,14 @@ $('form-compose').addEventListener('submit', async (e) => {
     toast(t('chat.peerGoneSend'));
     return;
   }
+  if (composeRef?.mode === 'edit') {
+    if (!text) return;
+    const { id } = composeRef;
+    const before = findMsg(id, true)?._msg.text;
+    clearComposeRef();
+    if (before !== undefined && text !== before) await applyEdit(id, text);
+    return;
+  }
   if (canQueue && staged && !outboxHasRoomFor(staged.prep.bytes)) {
     toast(t('chat.queueFull', { mb: OUTBOX_MAX_FILE_BYTES / 1024 / 1024 }), 6000);
     return;
@@ -2534,10 +2853,14 @@ $('form-compose').addEventListener('submit', async (e) => {
     try { $('input-message').focus({ preventScroll: true }); } catch {}
   }
   if (staged) clearPendingAttachment();
+  const quoted = composeRef;
+  const re = quoted?.re || null;
+  clearComposeRef();
   if (canQueue) {
     const parts = [];
     if (staged) parts.push({ t: 'f', ...staged.prep, size: staged.prep.bytes.length });
     if (text) parts.push({ text });
+    if (re) parts[0].re = re;
     queueOutgoing(parts);
     return;
   }
@@ -2548,12 +2871,13 @@ $('form-compose').addEventListener('submit', async (e) => {
     const peerFp = activeConn.peerFingerprint;
     try {
       const fileId = toHex(crypto.getRandomValues(new Uint8Array(8)));
-      await sendFileFrames({ ...prep, id: fileId, ttl });
-      addFileMsg(prep, true, { id: fileId, ttlSec: ttl, status: 'sent' });
+      await sendFileFrames({ ...prep, id: fileId, ttl, re });
+      addFileMsg(prep, true, { id: fileId, ttlSec: ttl, status: 'sent', re });
       if (!ttl && prep.bytes.length <= MAX_HISTORY_FILE_BYTES) {
         persistChatEntry(activeConn.peerFingerprint, {
           id: fileId, t: 'f', out: true, ts: Date.now(),
           name: prep.name, mime: prep.mime, size: prep.bytes.length, b64: toB64(prep.bytes),
+          ...(re ? { re } : {}),
         });
       }
     } catch (err) {
@@ -2563,15 +2887,18 @@ $('form-compose').addEventListener('submit', async (e) => {
   }
   if (text) {
     const msgId = toHex(crypto.getRandomValues(new Uint8Array(8)));
+    const quote = staged ? null : re;   // con un allegato la citazione sta lì
     try {
-      await sendEncryptedPayload(JSON.stringify({ k: 'm', id: msgId, text, ttl }));
-      addChatMsg(text, true, { id: msgId, ttlSec: ttl, status: 'sent' });
+      await sendEncryptedPayload(JSON.stringify({ k: 'm', id: msgId, text, ttl, re: refToWire(quote) }));
+      addChatMsg(text, true, { id: msgId, ttlSec: ttl, status: 'sent', re: quote });
       if (!ttl) {
         persistChatEntry(activeConn.peerFingerprint, {
-          id: msgId, t: 'm', out: true, ts: Date.now(), text,
+          id: msgId, t: 'm', out: true, ts: Date.now(), text, ...(quote ? { re: quote } : {}),
         });
       }
     } catch (err) {
+      const target = quote && findMsg(quote.id, quote.out);
+      if (target && !composeRef) startReply(target);
       if (!$('input-message').value) $('input-message').value = text;
       toast(t('chat.sendFailed', { err: errMsg(err) }));
     }
@@ -2722,8 +3049,7 @@ async function handleDecryptedMessage(pt, channel) {
       return;
     }
     if (msg.k === 'ack' && typeof msg.id === 'string' && /^[a-f0-9]{16}$/i.test(msg.id)) {
-      setMsgStatus(msg.id.toLowerCase(), 'delivered');
-      ackWaiters.get(msg.id.toLowerCase())?.();
+      onAck(msg.id.toLowerCase(), msg.ed === 1);
       return;
     }
     if (msg.k === 'm' && typeof msg.text === 'string') {
@@ -2733,18 +3059,20 @@ async function handleDecryptedMessage(pt, channel) {
       const msgId = hasValidId
         ? msg.id.toLowerCase()
         : toHex(crypto.getRandomValues(new Uint8Array(8)));
+      const re = refFromWire(msg.re);
+      if (msg.ed === 1 && hasValidId) { receiveEdit(msgId, msg.text, ttl, re); return; }
       // già ricevuto: chi lo ha inviato non ha fatto in tempo a segnarlo
       if (hasValidId && $('chat-log').querySelector(`[data-msg-id="${msgId}"][data-msg-out="0"]`)) {
         sendEncryptedPayload(JSON.stringify({ k: 'ack', id: msgId })).catch(() => {});
         return;
       }
-      addChatMsg(msg.text, false, { id: msgId, ttlSec: ttl });
+      addChatMsg(msg.text, false, { id: msgId, ttlSec: ttl, re });
       if (hasValidId) {
         sendEncryptedPayload(JSON.stringify({ k: 'ack', id: msgId })).catch(() => {});
       }
       if (!ttl) {
         persistChatEntry(activeConn?.peerFingerprint, {
-          id: msgId, t: 'm', out: false, ts: Date.now(), text: msg.text,
+          id: msgId, t: 'm', out: false, ts: Date.now(), text: msg.text, ...(re ? { re } : {}),
         });
       }
       return;
@@ -2754,6 +3082,7 @@ async function handleDecryptedMessage(pt, channel) {
       sessionHistoryBuf = sessionHistoryBuf.filter((item) => item.id !== delId);
       const target = $('chat-log')?.querySelector(`[data-msg-id="${delId}"][data-msg-out="0"]`);
       if (target) removeChatElement(target);
+      forgetQuoted(delId, activeConn?.peerFingerprint);
       if (activeConn?.peerFingerprint && isSavedContactFp(activeConn.peerFingerprint)) {
         deleteHistoryEntry(activeConn.peerFingerprint, delId).catch(() => {});
       }
@@ -2838,14 +3167,15 @@ async function handleDecryptedMessage(pt, channel) {
         sendEncryptedPayload(JSON.stringify({ k: 'ack', id: fileId })).catch(() => {});
         return;
       }
-      addFileMsg({ name: rec.name, mime: rec.mime, bytes }, false, { id: fileId, ttlSec: ttl });
+      const re = refFromWire(msg.re);
+      addFileMsg({ name: rec.name, mime: rec.mime, bytes }, false, { id: fileId, ttlSec: ttl, re });
       if (hasValidId) {
         sendEncryptedPayload(JSON.stringify({ k: 'ack', id: fileId })).catch(() => {});
       }
       if (!ttl && bytes.length <= MAX_HISTORY_FILE_BYTES) {
         persistChatEntry(activeConn?.peerFingerprint, {
           id: fileId, t: 'f', out: false, ts: Date.now(),
-          name: rec.name, mime: rec.mime, size: bytes.length, b64: toB64(bytes),
+          name: rec.name, mime: rec.mime, size: bytes.length, b64: toB64(bytes), ...(re ? { re } : {}),
         });
       }
       return;
@@ -3220,7 +3550,7 @@ function createLogSearch({ btnId, barId, inputId, countId, prevId, nextId, close
   const extractMsgText = (el) => {
     let out = '';
     for (const node of el.childNodes) {
-      if (node.nodeType === 1 && node.classList?.contains('meta')) continue;
+      if (node.nodeType === 1 && (node.classList?.contains('meta') || node.classList?.contains('msg-quote'))) continue;
       out += node.textContent || '';
     }
     return out;
@@ -3770,6 +4100,7 @@ function openContactChat(contact) {
   const fp = contact.fingerprint;
   chatTtlSec = 0;
   $('menu-ttl').textContent = t('chat.ttlMenu', { val: 'Off' });
+  clearComposeRef();
   $('input-message').value = '';
   $('chat-peer-name').textContent = contact.alias;
   clearLogElements($('chat-log'));
@@ -3787,7 +4118,7 @@ function openContactChat(contact) {
   const historySlot = document.createElement('div');
   historySlot.className = 'history-slot';
   $('chat-log').appendChild(historySlot);
-  loadContactHistory(fp).then((entries) => {
+  const historyShown = loadContactHistory(fp).then((entries) => {
     if (activeConn?.peerFingerprint !== fp || !historySlot.isConnected) return;
     if (!entries.length) { historySlot.remove(); return; }
     for (const entry of entries) {
@@ -3798,10 +4129,10 @@ function openContactChat(contact) {
 
   const seq = ++chatOpenSeq;
   outboxReady.then(async () => {
-    await Promise.all((pendingOutbox.get(fp) || []).map((item) => loadItemBytes(fp, item)));
+    await Promise.all([historyShown, ...(pendingOutbox.get(fp) || []).map((item) => loadItemBytes(fp, item))]);
     if (seq !== chatOpenSeq || activeConn?.peerFingerprint !== fp) return;
     for (const item of pendingOutbox.get(fp) || []) {
-      if (!$('chat-log').querySelector(`[data-msg-id="${item.id}"]`)) renderOutboxItem(item, 'queued');
+      if (item.ed || !$('chat-log').querySelector(`[data-msg-id="${item.id}"]`)) renderOutboxItem(item, 'queued');
     }
     refreshChatOffer();
   });

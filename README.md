@@ -29,6 +29,7 @@
   - Optional **App Lock** encrypts your contact book (`AES-256-GCM`) under a PIN (`PBKDF2-SHA256`, `210,000` iterations), with optional **WebAuthn PRF** hardware biometric unlock and a **Duress PIN** for silent local wipe.
 - **E2E Media & Disappearing Messages**:
   - Encrypted chunked file/image transfer over the DataChannel with automatic **canvas EXIF stripping** and synchronized message TTLs.
+  - Quoted replies and message editing, delivered later if the contact is offline.
 - **Bilingual UI (`EN` / `IT`) & Zero Runtime Dependencies**:
   - Pure vanilla ES modules, zero external CDNs or build step, strict `Content-Security-Policy` (`script-src 'self'`, `frame-ancestors 'none'`), offline PWA app shell with local SHA-256 integrity check.
 

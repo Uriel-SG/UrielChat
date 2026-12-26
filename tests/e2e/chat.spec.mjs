@@ -114,6 +114,7 @@ test('flusso end-to-end: Alice ospita, Bob si unisce, scambiano messaggi', async
 
   // Eliminazione E2E (tasto destro / pressione prolungata) su entrambi i dispositivi
   await alice.locator('.msg.out', { hasText: MSG_A }).click({ button: 'right' });
+  await alice.click('#msg-sheet-delete');
   await expect(alice.locator('#uc-modal')).toBeVisible();
   await alice.click('#uc-modal-ok');
   await expect(alice.locator('.msg.out', { hasText: MSG_A })).toHaveCount(0);

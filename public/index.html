@@ -449,6 +449,13 @@
       <button id="attach-opt-voice" type="button" class="attach-opt" role="menuitem"><svg class="uc-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg><span data-i18n="chat.attachVoice">Voice audio</span></button>
       <button id="attach-opt-loc" type="button" class="attach-opt" role="menuitem"><svg class="uc-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/></svg><span data-i18n="chat.attachLoc">Location</span></button>
     </div>
+    <div id="compose-ref" class="compose-ref" hidden>
+      <div class="compose-ref-info">
+        <div id="compose-ref-title" class="compose-ref-title"></div>
+        <div id="compose-ref-text" class="compose-ref-text"></div>
+      </div>
+      <button id="btn-compose-ref-clear" type="button" class="icon-btn" aria-label="Cancel" data-i18n-aria="menu.cancel">✕</button>
+    </div>
     <form id="form-compose" class="composer" autocomplete="off">
       <button id="btn-attach" type="button" class="icon-btn attach-btn" aria-label="Attach file"
               title="Send encrypted image/file (EXIF stripped)" data-i18n-title="chat.attachTitle"><svg class="uc-ico uc-ico-md" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
@@ -687,6 +694,14 @@
     <button id="contact-sheet-clear" type="button" data-i18n="contacts.clearChat">Clear conversation</button>
     <button id="contact-sheet-remove" type="button" class="danger" data-i18n="contacts.delete">Delete contact</button>
     <button id="contact-sheet-cancel" type="button" data-i18n="menu.cancel">Cancel</button>
+  </div>
+  <div id="msg-sheet" class="sheet" role="dialog" aria-modal="true" aria-label="Message" data-i18n-aria="chat.msgMenu" hidden>
+    <div id="msg-sheet-preview" class="msg-sheet-preview"></div>
+    <button id="msg-sheet-reply" type="button" data-i18n="chat.reply">Reply</button>
+    <button id="msg-sheet-copy" type="button" data-i18n="chat.copy">Copy</button>
+    <button id="msg-sheet-edit" type="button" data-i18n="chat.edit">Edit</button>
+    <button id="msg-sheet-delete" type="button" class="danger" data-i18n="chat.delBtn">Delete</button>
+    <button id="msg-sheet-cancel" type="button" data-i18n="menu.cancel">Cancel</button>
   </div>
   <div id="qr-zoom" class="qr-zoom" role="dialog" aria-modal="true" aria-label="QR" hidden>
     <canvas id="qr-zoom-canvas" width="200" height="200"></canvas>

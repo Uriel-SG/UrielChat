@@ -154,6 +154,7 @@ test('messaggi in attesa effimeri o con cronologia spenta: mai scritti su disco;
   expect(await stored()).toEqual(['normale']);
 
   await a.page.locator('.msg.out', { hasText: 'normale' }).click({ button: 'right' });
+  await a.page.click('#msg-sheet-delete');
   await a.page.click('#uc-modal-ok');
   await expect.poll(stored).toEqual([]);
 
