@@ -1390,6 +1390,21 @@
   background: var(--bg-elev);
 }
 .home-chats-list:empty { display: none; }
+/* Scorrono solo le chat: nome, tasti, titolo e ricerca restano fermi.
+   Sugli schermi bassi (telefono in orizzontale) scorre la pagina, come prima. */
+@media (min-height: 520px) {
+  .view-chat .home-identity-card, .view-chat .home-actions,
+  .view-chat .home-chats > :not(.home-chats-list) { flex: none; }
+  .view-chat .home-chats { flex: 0 1 auto; min-height: 0; }
+  /* con molti contatti lo spazio per l'elenco non scende mai sotto due righe */
+  .view-chat .home-chats:has(> .contacts-toolbar:not([hidden])) { min-height: 230px; }
+  .view-chat .home-chats-list {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+}
 .chat-row { display: flex; align-items: center; gap: 4px; padding-right: 8px; border-top: 1px solid var(--line-soft); }
 .chat-row:first-child { border-top: none; }
 .chat-row-open {

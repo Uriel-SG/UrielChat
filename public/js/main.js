@@ -3524,7 +3524,7 @@ for (const id of ['select-contacts-sort', 'select-home-sort']) {
     renderContacts();
   });
 }
-$('input-home-search').addEventListener('input', renderHome);
+$('input-home-search').addEventListener('input', () => { renderHome(); $('home-chats-list').scrollTop = 0; });
 $('menu-save-contact').addEventListener('click', () => {
   if (!activeConn?.peerAlias) return toast(t('contacts.noneActive'));
   closeMenu();

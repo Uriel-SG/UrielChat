@@ -235,6 +235,62 @@ test('visualizzazione Chat: elenco, orari, ricerca, menu ed eliminazione', async
   await a.context.close();
 });
 
+test('visualizzazione Chat: scorrono solo le chat, il resto della pagina resta fermo', async ({ browser }) => {
+  const a = await device(browser, 'Alice');
+  const p = a.page;
+  const many = Array.from({ length: 30 }, (_, i) => fake('Contatto ' + (i + 1), i + 1));
+  const y = async (sel) => (await p.locator(sel).boundingBox()).y;
+  const body = () => p.evaluate(() => { const b = document.querySelector('.home-body'); return b.scrollHeight - b.clientHeight; });
+  const install = (on) => p.evaluate((v) => { document.getElementById('btn-install').hidden = !v; }, on);
+
+  await p.setViewportSize({ width: 390, height: 844 });
+  await setContacts(a, many, 'chat');
+  for (const [width, height, card] of [[390, 844, false], [390, 844, true], [360, 640, false], [360, 640, true], [320, 568, false], [1280, 800, false]]) {
+    await p.setViewportSize({ width, height });
+    await install(card);
+    const list = await p.locator('#home-chats-list').boundingBox();
+    const nav = await y('.home-nav-bar');
+    expect(await body(), width + 'x' + height).toBeLessThanOrEqual(0);
+    expect(list.height).toBeGreaterThan(110);
+    expect(list.y + list.height).toBeLessThanOrEqual(nav);
+    const before = [await y('#btn-host'), await y('#btn-join'), await y('#input-home-search')];
+    await p.mouse.move(list.x + list.width / 2, list.y + list.height / 2);
+    await p.mouse.wheel(0, 6000);
+    await expect(p.locator('.chat-row-name').last()).toBeInViewport({ ratio: 1 });
+    expect([await y('#btn-host'), await y('#btn-join'), await y('#input-home-search')]).toEqual(before);
+    await p.locator('#home-chats-list').evaluate((el) => { el.scrollTop = 0; });
+  }
+
+  // aprendo una chat e tornando indietro si ritrova lo stesso punto dell'elenco
+  await install(false);
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.locator('#home-chats-list').evaluate((el) => { el.scrollTop = 700; });
+  await p.locator('.chat-row-more >> nth=14').click();
+  await expect(p.locator('#contact-sheet-name')).toHaveText('Contatto 15');
+  await p.keyboard.press('Escape');
+  await p.reload();
+  await p.locator('#home-chats-list').evaluate((el) => { el.scrollTop = 700; });
+  await p.locator('.chat-row-open >> nth=14').click();
+  await expect(p.locator('#screen-chat')).toHaveClass(/active/);
+  await p.click('#btn-chat-back');
+  await expect(p.locator('#screen-home')).toHaveClass(/active/);
+  expect(await p.locator('#home-chats-list').evaluate((el) => el.scrollTop)).toBeGreaterThan(600);
+
+  // telefono in orizzontale: scorre la pagina e si arriva comunque in fondo
+  await p.setViewportSize({ width: 740, height: 360 });
+  expect(await body()).toBeGreaterThan(0);
+  await p.locator('.chat-row-name').last().scrollIntoViewIfNeeded();
+  await expect(p.locator('.chat-row-name').last()).toBeInViewport({ ratio: 1 });
+
+  // pochi contatti: il riquadro è alto quanto le chat, senza scorrimento
+  await p.setViewportSize({ width: 390, height: 844 });
+  await setContacts(a, many.slice(0, 3), 'chat');
+  const few = await p.locator('#home-chats-list').evaluate((el) => [el.scrollHeight - el.clientHeight, el.clientHeight, el.children[0].offsetHeight]);
+  expect(few[0]).toBe(0);
+  expect(few[1]).toBeLessThan(few[2] * 3 + 6);
+  await a.context.close();
+});
+
 for (const answer of ['sì', 'no']) {
   test('primo contatto: proposta di salvarlo, poi la domanda sulla pagina principale (' + answer + ')', async ({ browser }) => {
     const [a, b] = await Promise.all([device(browser, 'Alice', { human: true }), device(browser, 'Bob', { human: true })]);
